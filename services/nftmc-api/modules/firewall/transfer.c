@@ -132,7 +132,7 @@ static json_value_t *export_rules(MYSQL *conn, int chain_id, int tenant_id) {
         "JOIN nft_chains c ON c.id=r.chain_id JOIN nft_tables t ON t.id=c.table_id "
         "WHERE r.chain_id=? AND t.tenant_id=? ORDER BY r.index_in_chain, r.id");
     json_value_t *rows = NULL;
-    if (!stmt || db_stmt_query(stmt, &rows, 2, &chain_id, 1, &tenant_id) != 0 || !rows) {
+    if (!stmt || db_stmt_query(stmt, &rows, 1, &chain_id, 1, &tenant_id) != 0 || !rows) {
         if (stmt) db_stmt_close(stmt);
         json_free(rows);
         return arr;
@@ -159,7 +159,7 @@ static json_value_t *export_chains(MYSQL *conn, int table_id, int tenant_id) {
         "JOIN nft_tables t ON t.id=c.table_id "
         "WHERE c.table_id=? AND t.tenant_id=? ORDER BY c.id");
     json_value_t *rows = NULL;
-    if (!stmt || db_stmt_query(stmt, &rows, 2, &table_id, 1, &tenant_id) != 0 || !rows) {
+    if (!stmt || db_stmt_query(stmt, &rows, 1, &table_id, 1, &tenant_id) != 0 || !rows) {
         if (stmt) db_stmt_close(stmt);
         json_free(rows);
         return arr;

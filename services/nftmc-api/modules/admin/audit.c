@@ -35,7 +35,7 @@ static int handle_audit_list(http_request_t *req, http_response_t *res, void *ud
         "WHERE a.tenant_id=? "
         "ORDER BY a.id DESC LIMIT ?");
     json_value_t *result = NULL;
-    int rc = stmt ? db_stmt_query(stmt, &result, 2, &tid, 1, &limit) : -1;
+    int rc = stmt ? db_stmt_query(stmt, &result, 1, &tid, 1, &limit) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) { json_free(result); return http_response_text(res, 500, "DB query failed"); }

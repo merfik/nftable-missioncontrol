@@ -34,7 +34,7 @@ static int get_tenant_id(http_request_t *req) {
 static int table_owned_by_tenant(MYSQL *conn, int table_id, int tenant_id) {
     MYSQL_STMT *stmt = db_prepare(conn, "SELECT id FROM nft_tables WHERE id=? AND tenant_id=?");
     json_value_t *row = NULL;
-    int rc = stmt ? db_stmt_query_single(stmt, &row, 2, &table_id, 1, &tenant_id) : -1;
+    int rc = stmt ? db_stmt_query_single(stmt, &row, 1, &table_id, 1, &tenant_id) : -1;
     if (stmt) db_stmt_close(stmt);
     int ok = (rc == 0 && row && row->type == JSON_OBJECT);
     json_free(row);
@@ -46,7 +46,7 @@ static int chain_owned_by_tenant(MYSQL *conn, int chain_id, int tenant_id) {
         "SELECT c.id FROM nft_chains c JOIN nft_tables t ON t.id=c.table_id "
         "WHERE c.id=? AND t.tenant_id=?");
     json_value_t *row = NULL;
-    int rc = stmt ? db_stmt_query_single(stmt, &row, 2, &chain_id, 1, &tenant_id) : -1;
+    int rc = stmt ? db_stmt_query_single(stmt, &row, 1, &chain_id, 1, &tenant_id) : -1;
     if (stmt) db_stmt_close(stmt);
     int ok = (rc == 0 && row && row->type == JSON_OBJECT);
     json_free(row);
@@ -59,7 +59,7 @@ static int rule_owned_by_tenant(MYSQL *conn, int rule_id, int tenant_id) {
         "JOIN nft_tables t ON t.id=c.table_id "
         "WHERE r.id=? AND t.tenant_id=?");
     json_value_t *row = NULL;
-    int rc = stmt ? db_stmt_query_single(stmt, &row, 2, &rule_id, 1, &tenant_id) : -1;
+    int rc = stmt ? db_stmt_query_single(stmt, &row, 1, &rule_id, 1, &tenant_id) : -1;
     if (stmt) db_stmt_close(stmt);
     int ok = (rc == 0 && row && row->type == JSON_OBJECT);
     json_free(row);
@@ -209,7 +209,7 @@ static int handle_chains_list(http_request_t *req, http_response_t *res, void *u
         "FROM nft_chains c JOIN nft_tables t ON t.id=c.table_id "
         "WHERE c.table_id=? AND t.tenant_id=?");
     json_value_t *result = NULL;
-    int rc = stmt ? db_stmt_query(stmt, &result, 2, &table_id, 1, &tid) : -1;
+    int rc = stmt ? db_stmt_query(stmt, &result, 1, &table_id, 1, &tid) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) { json_free(result); return http_response_text(res, 500, "DB query failed"); }
@@ -262,7 +262,7 @@ static int handle_chains_get(http_request_t *req, http_response_t *res, void *ud
         "SELECT c.id,c.name,c.type,c.hook,c.priority,c.policy,c.created_at,c.updated_at "
         "FROM nft_chains c JOIN nft_tables t ON t.id=c.table_id WHERE c.id=? AND t.tenant_id=?");
     json_value_t *result = NULL;
-    int rc = stmt ? db_stmt_query_single(stmt, &result, 2, &id, 1, &tid) : -1;
+    int rc = stmt ? db_stmt_query_single(stmt, &result, 1, &id, 1, &tid) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0 || !result) { json_free(result); return http_response_text(res, 500, "DB query failed"); }
@@ -301,7 +301,7 @@ static int handle_rules_list(http_request_t *req, http_response_t *res, void *ud
         "FROM nft_rules r JOIN nft_chains c ON c.id=r.chain_id JOIN nft_tables t ON t.id=c.table_id "
         "WHERE r.chain_id=? AND t.tenant_id=? ORDER BY r.index_in_chain");
     json_value_t *result = NULL;
-    int rc = stmt ? db_stmt_query(stmt, &result, 2, &chain_id, 1, &tid) : -1;
+    int rc = stmt ? db_stmt_query(stmt, &result, 1, &chain_id, 1, &tid) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) { json_free(result); return http_response_text(res, 500, "DB query failed"); }
