@@ -474,7 +474,7 @@ nftable-missioncontrol/
 │   ├── schema.sql / migrate_*.sql
 │   ├── nftmc-api.service / nftmc-sudoers / nftmc-tmpfiles.conf
 │   └── nginx-nftmc*.conf
-├── docs/                     # API, ARCHITECTURE, DEPLOYMENT, SECURITY, INSTALL, MANUAL-INSTALL, MTLS, MULTI-VM-LAB, HA-REPLICATION, EXTENSIONS
+├── docs/                     # API, ARCHITECTURE, DEPLOYMENT, SECURITY, INSTALL, MANUAL-INSTALL, MTLS, MULTI-VM-LAB, HA-REPLICATION, EXTENSIONS, ROADMAP-1.0, ROADMAP-AST
 └── dist/                     # generated tarballs
 ```
 
@@ -497,8 +497,10 @@ Contributions are accepted under the same terms - see
 ## Support
 
 - Issues: [GitHub Issues](https://github.com/merfik/nftable-missioncontrol/issues)
-- Documentation: See this README and `PLAN.md`
-- Architecture: See `PLAN.md` for design decisions
+- Documentation: See this README and `docs/`
+- Roadmap: [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md) and
+  [docs/ROADMAP-AST.md](docs/ROADMAP-AST.md)
+- Architecture: See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
 ---
 
