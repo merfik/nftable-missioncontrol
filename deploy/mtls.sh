@@ -15,7 +15,6 @@
 #
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MTLS_DIR="/etc/nftmc/mtls"
 CLIENTS_DIR="$MTLS_DIR/clients"
 SNIPPET="/etc/nginx/snippets/nftmc-mtls.conf"

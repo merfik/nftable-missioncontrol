@@ -71,8 +71,12 @@ load_conf() {
 
     [[ -n "$PRIMARY_URL" ]] || die "PRIMARY_URL is required"
     [[ "$PRIMARY_URL" =~ ^https?://[^[:space:]]+$ ]] || die "PRIMARY_URL must be an http(s) URL"
-    [[ "$CHECK_TIMEOUT" =~ ^[0-9]+$ ]] && (( CHECK_TIMEOUT >= 1 )) || die "CHECK_TIMEOUT must be >= 1"
-    [[ "$FAILURE_THRESHOLD" =~ ^[0-9]+$ ]] && (( FAILURE_THRESHOLD >= 1 )) || die "FAILURE_THRESHOLD must be >= 1"
+    if ! [[ "$CHECK_TIMEOUT" =~ ^[0-9]+$ ]] || (( CHECK_TIMEOUT < 1 )); then
+        die "CHECK_TIMEOUT must be >= 1"
+    fi
+    if ! [[ "$FAILURE_THRESHOLD" =~ ^[0-9]+$ ]] || (( FAILURE_THRESHOLD < 1 )); then
+        die "FAILURE_THRESHOLD must be >= 1"
+    fi
     [[ "$MAX_LAG_SECONDS" =~ ^[0-9]+$ ]] || die "MAX_LAG_SECONDS must be numeric"
 }
 

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
+# Remote commands intentionally expand local values on the client side.
+# shellcheck disable=SC2029
 #
 # keepalived VIP management for the nftable-missioncontrol control plane.
 #
@@ -194,7 +196,9 @@ cmd_init() {
     [[ -n "$PEER" ]] || die "--peer user@standby is required"
     setup_ssh_opts
     [[ "$VIP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Invalid IPv4 VIP"
-    [[ "$VRID" =~ ^[0-9]+$ ]] && (( VRID >= 1 && VRID <= 255 )) || die "VRID must be 1-255"
+    if ! [[ "$VRID" =~ ^[0-9]+$ ]] || (( VRID < 1 || VRID > 255 )); then
+        die "VRID must be 1-255"
+    fi
 
     # Every value below ends up in a root-owned keepalived.conf or a root
     # remote shell command: whitelist characters before interpolation.
