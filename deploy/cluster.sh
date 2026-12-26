@@ -18,7 +18,6 @@
 #
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONF="/etc/nftmc/api.conf"
 CLUSTER_DIR="/etc/nftmc/cluster"
 MTLS_DIR="/etc/nftmc/mtls"

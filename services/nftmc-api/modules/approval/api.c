@@ -162,7 +162,7 @@ static int decide(http_request_t *req, http_response_t *res, db_pool_t *pool, in
         "SELECT requested_by,action,server_id "
         "FROM approval_requests WHERE id=? AND tenant_id=?");
     json_value_t *row = NULL;
-    int rc = stmt ? db_stmt_query_single(stmt, &row, 2, &id, 1, &tenant_id) : -1;
+    int rc = stmt ? db_stmt_query_single(stmt, &row, 1, &id, 1, &tenant_id) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) { json_free(row); return http_response_text(res, 500, "DB query failed"); }
@@ -212,7 +212,7 @@ static int decide(http_request_t *req, http_response_t *res, db_pool_t *pool, in
         "SELECT status,(expires_at <= NOW()) AS expired,required_approvals "
         "FROM approval_requests WHERE id=? AND tenant_id=? FOR UPDATE");
     json_value_t *lrow = NULL;
-    int lrc = lock ? db_stmt_query_single(lock, &lrow, 2, &id, 1, &tenant_id) : -1;
+    int lrc = lock ? db_stmt_query_single(lock, &lrow, 1, &id, 1, &tenant_id) : -1;
     if (lock) db_stmt_close(lock);
     if (lrc != 0 || !lrow || lrow->type != JSON_OBJECT) {
         json_free(lrow);
@@ -254,7 +254,7 @@ static int decide(http_request_t *req, http_response_t *res, db_pool_t *pool, in
     MYSQL_STMT *cnt = db_prepare(conn,
         "SELECT COUNT(*) AS n FROM approval_votes WHERE request_id=? AND vote='approve'");
     json_value_t *crow = NULL;
-    if (cnt && db_stmt_query_single(cnt, &crow, 2, &id) == 0)
+    if (cnt && db_stmt_query_single(cnt, &crow, 1, &id) == 0)
         approvals = atoi(json_get_string(crow, "n", "0"));
     json_free(crow);
     if (cnt) db_stmt_close(cnt);

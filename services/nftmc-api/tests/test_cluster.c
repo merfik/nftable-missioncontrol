@@ -51,6 +51,11 @@ int main(void) {
     check(cluster_endpoint_valid("https://user@node1.example.com") == 0, "endpoint rejects userinfo");
     check(cluster_endpoint_valid("https://node1.example.com:0") == 0, "endpoint rejects port 0");
     check(cluster_endpoint_valid("https://node1.example.com:70000") == 0, "endpoint rejects port overflow");
+    check(cluster_endpoint_valid("https://node1.example.com/") == 1, "endpoint accepts trailing slash");
+    check(cluster_endpoint_valid("https://node1.example.com/#frag") == 0, "endpoint rejects fragment");
+    check(cluster_endpoint_valid("https://node1.example.com\n") == 0, "endpoint rejects newline");
+    check(cluster_endpoint_valid(" https://node1.example.com") == 0, "endpoint rejects leading space");
+    check(cluster_endpoint_valid("") == 0, "endpoint rejects empty");
     check(cluster_endpoint_valid(NULL) == 0, "endpoint rejects NULL");
 
     /* Fingerprints */
@@ -59,22 +64,61 @@ int main(void) {
               "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:"
               "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99") == 1,
           "SHA-256 pin accepted");
+    check(cluster_fingerprint_valid(
+              "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99:"
+              "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99") == 1,
+          "lowercase SHA-256 pin accepted");
+    check(cluster_fingerprint_valid(
+              "aa bb cc dd ee ff 00 11 22 33 44 55 66 77 88 99 "
+              "aa bb cc dd ee ff 00 11 22 33 44 55 66 77 88 99") == 1,
+          "space-separated SHA-256 pin accepted");
+    check(cluster_fingerprint_valid(
+              "aabbccddeeff00112233445566778899"
+              "aabbccddeeff00112233445566778899") == 1,
+          "bare 64-hex SHA-256 pin accepted");
+    check(cluster_fingerprint_valid(
+              "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:"
+              "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88") == 0,
+          "63-nibble pin rejected");
+    check(cluster_fingerprint_valid(
+              "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:"
+              "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:00") == 0,
+          "65-nibble pin rejected");
+    check(cluster_fingerprint_valid(
+              "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:"
+              "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:9Z") == 0,
+          "non-hex nibble rejected");
     check(cluster_fingerprint_valid("AA:BB") == 0, "short pin rejected");
     check(cluster_fingerprint_valid("ZZ") == 0, "non-hex pin rejected");
+    check(cluster_fingerprint_valid(NULL) == 0, "NULL pin rejected");
 
     /* Proxy suffix allowlist */
     check(cluster_proxy_suffix_valid("firewall/tables") == 1, "allow firewall");
-    check(cluster_proxy_suffix_valid("/network/interfaces") == 1, "allow leading slash");
+    check(cluster_proxy_suffix_valid("network/interfaces") == 1, "allow network");
     check(cluster_proxy_suffix_valid("system/services") == 1, "allow system");
+    check(cluster_proxy_suffix_valid("diagnostics/ping") == 1, "allow diagnostics");
+    check(cluster_proxy_suffix_valid("users/1") == 1, "allow users");
+    check(cluster_proxy_suffix_valid("audit/export") == 1, "allow audit");
+    check(cluster_proxy_suffix_valid("metrics/summary") == 1, "allow metrics");
+    check(cluster_proxy_suffix_valid("firewall") == 1, "allow bare module");
+    check(cluster_proxy_suffix_valid("/network/interfaces") == 1, "allow leading slash");
     check(cluster_proxy_suffix_valid("diagnostics/ping?host=x") == 0, "reject '?' in suffix");
+    check(cluster_proxy_suffix_valid("firewall/tables;id") == 0, "reject shell metacharacters");
+    check(cluster_proxy_suffix_valid("Firewall/tables") == 0, "module match is case-sensitive");
+    check(cluster_proxy_suffix_valid("firewall\\tables") == 0, "block backslash");
+    check(cluster_proxy_suffix_valid("//firewall") == 0, "block leading double slash");
+    check(cluster_proxy_suffix_valid("/") == 0, "reject slash-only suffix");
     check(cluster_proxy_suffix_valid("auth/login") == 0, "block auth");
     check(cluster_proxy_suffix_valid("cluster/servers") == 0, "block nested cluster");
     check(cluster_proxy_suffix_valid("../etc/passwd") == 0, "block traversal");
     check(cluster_proxy_suffix_valid("%2e%2e/auth") == 0, "block encoded traversal");
     check(cluster_proxy_suffix_valid("firewall/%2f..%2fauth") == 0, "block encoded slash traversal");
     check(cluster_proxy_suffix_valid("firewall/../auth") == 0, "block embedded traversal");
+    check(cluster_proxy_suffix_valid("firewall/..") == 0, "block bare parent segment");
     check(cluster_proxy_suffix_valid("firewall//tables") == 0, "block double slash");
+    check(cluster_proxy_suffix_valid("firewall/tables\n") == 0, "reject newline in suffix");
     check(cluster_proxy_suffix_valid("") == 0, "reject empty suffix");
+    check(cluster_proxy_suffix_valid(NULL) == 0, "reject NULL suffix");
 
     /* Proxy target construction */
     char target[512];
@@ -86,8 +130,27 @@ int main(void) {
                                NULL, target, sizeof(target)) == 0 &&
           strcmp(target, "https://node1.example.com/api/v1/network/interfaces") == 0,
           "proxy target trims endpoint slash");
+    check(cluster_proxy_target("https://node1.example.com///", "firewall/tables",
+                               "", target, sizeof(target)) == 0 &&
+          strcmp(target, "https://node1.example.com/api/v1/firewall/tables") == 0,
+          "proxy target trims slashes and skips empty query");
     check(cluster_proxy_target("https://node1.example.com", "firewall/tables",
                                NULL, target, 20) != 0, "proxy target detects small buffer");
+    check(cluster_proxy_target("https://node1.example.com", "/", NULL,
+                               target, sizeof(target)) != 0,
+          "proxy target rejects empty suffix");
+    check(cluster_proxy_target(NULL, "firewall/tables", NULL,
+                               target, sizeof(target)) != 0,
+          "proxy target rejects NULL endpoint");
+    check(cluster_proxy_target("https://node1.example.com", NULL, NULL,
+                               target, sizeof(target)) != 0,
+          "proxy target rejects NULL suffix");
+    check(cluster_proxy_target("https://node1.example.com", "firewall/tables", NULL,
+                               NULL, sizeof(target)) != 0,
+          "proxy target rejects NULL output");
+    check(cluster_proxy_target("https://node1.example.com", "firewall/tables", NULL,
+                               target, 0) != 0,
+          "proxy target rejects zero capacity");
 
     /* Field validation */
     char err[160];

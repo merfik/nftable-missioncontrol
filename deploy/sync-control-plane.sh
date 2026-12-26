@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
+# Remote commands intentionally expand local values on the client side.
+# shellcheck disable=SC2029
 #
 # Mirror control-plane state from the active panel to a standby host.
 #

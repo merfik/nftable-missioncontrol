@@ -404,9 +404,21 @@ static void stringify_value(const json_value_t *v, sbuf_t *b, int pretty, int de
             break;
         case JSON_NUMBER: {
             char num[64];
-            /* Shortest representation that round-trips (integers stay clean,
-               doubles keep full precision). */
             double d = v->data.number;
+            /* Integers serialize as plain decimal digits: the shortest
+               round-trip %g loop below emits exponential notation for values
+               like 200 ("2e+02") because %g switches at the precision boundary. */
+            if (isfinite(d) &&
+                d >= -9223372036854775808.0 && d < 9223372036854775808.0) {
+                long long ll = (long long)d;
+                if ((double)ll == d) {
+                    snprintf(num, sizeof(num), "%lld", ll);
+                    sbuf_puts(b, num);
+                    break;
+                }
+            }
+            /* Shortest representation that round-trips; non-integers and
+               out-of-range magnitudes keep full precision. */
             int prec;
             for (prec = 1; prec <= 17; prec++) {
                 snprintf(num, sizeof(num), "%.*g", prec, d);

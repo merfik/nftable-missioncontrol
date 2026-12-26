@@ -433,7 +433,7 @@ static int handle_rollouts_create(http_request_t *req, http_response_t *res, voi
             /* Explicit ids must belong to this tenant (no cross-tenant targets). */
             MYSQL_STMT *sstmt = db_prepare(conn, "SELECT id FROM servers WHERE id=? AND tenant_id=?");
             json_value_t *srow = NULL;
-            int src = sstmt ? db_stmt_query_single(sstmt, &srow, 2, &sid, 1, &tid) : -1;
+            int src = sstmt ? db_stmt_query_single(sstmt, &srow, 1, &sid, 1, &tid) : -1;
             if (sstmt) db_stmt_close(sstmt);
             int owned = (src == 0 && srow && srow->type == JSON_OBJECT);
             json_free(srow);

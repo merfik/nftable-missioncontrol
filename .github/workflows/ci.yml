@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libmariadb-dev libssl-dev shellcheck
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Shell syntax check
+        run: |
+          for f in deploy/*.sh; do bash -n "$f"; done
+
+      - name: ShellCheck
+        run: shellcheck deploy/*.sh
+
+      - name: JS module syntax check
+        run: |
+          if command -v node >/dev/null 2>&1; then
+            for f in web/js/*.js web/js/lib/*.js web/js/modules/*.js; do
+              node --input-type=module --check < "$f"
+            done
+          else
+            echo "node not available; skipping JS syntax check"
+          fi

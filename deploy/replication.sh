@@ -102,7 +102,8 @@ set_replica_read_only() {
 }
 
 wait_for_relay_drain() {
-    local timeout="${1:-30}" deadline=$((SECONDS + timeout)) data sql lag state
+    local timeout="${1:-30}"
+    local deadline=$((SECONDS + timeout)) data sql lag state
     while (( SECONDS < deadline )); do
         data=$(dbql -e "SHOW REPLICA STATUS\\G" 2>/dev/null || true)
         [[ -z "$data" ]] && return 0
@@ -589,6 +590,8 @@ cmd_promote() {
     set_replica_read_only 0
     vip_control set-priority 200
     ROLE="primary"
+    # Persisted indirectly through write_conf()'s ${!var} lookup.
+    # shellcheck disable=SC2034
     PROMOTED_AT=$(date -Is)
     write_conf
     cmd_activate

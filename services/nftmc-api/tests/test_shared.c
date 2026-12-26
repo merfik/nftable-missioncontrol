@@ -73,6 +73,44 @@ int main(void) {
         free(err);
     }
 
+    /* JSON number serialization: integers must stay plain decimal digits,
+       never exponential notation (e.g. 200 -> "2e+02"); non-integers and
+       out-of-range magnitudes keep full round-trip precision. */
+    {
+        struct { double n; const char *expected; } cases[] = {
+            {0.0, "0"},
+            {1.0, "1"},
+            {200.0, "200"},
+            {1000.0, "1000"},
+            {100000.0, "100000"},
+            {-5.0, "-5"},
+            {1234567890.0, "1234567890"},
+            {0.1, "0.1"},
+            {3.141592653589793, "3.141592653589793"},
+            {1e-7, "1e-07"},
+            {1e17, "100000000000000000"},
+            {1e19, "1e+19"},
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            json_value_t *n = json_number(cases[i].n);
+            char *out = json_stringify(n, 0);
+            check(out != NULL && strcmp(out, cases[i].expected) == 0,
+                  "json number plain/roundtrip serialization");
+            free(out);
+            json_free(n);
+        }
+        char *err = NULL;
+        const char *input = "{\"success\":true,\"http_status\":2e+02,\"latency_ms\":14}";
+        json_value_t *v = json_parse(input, strlen(input), &err);
+        char *out = v ? json_stringify(v, 0) : NULL;
+        check(out != NULL &&
+              strcmp(out, "{\"success\":true,\"http_status\":200,\"latency_ms\":14}") == 0,
+              "json response normalizes integer http_status");
+        free(out);
+        json_free(v);
+        free(err);
+    }
+
     /* Password hashing */
     {
         char hash[256];

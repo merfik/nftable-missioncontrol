@@ -126,7 +126,7 @@ int approval_require(http_request_t *req, http_response_t *res, db_pool_t *pool,
                     "WHERE tenant_id=? AND action=? AND enabled=1 AND scope_type<>'global'");
                 char *ap = (char *)action;
                 json_value_t *r2 = NULL;
-                int crc = chk ? db_stmt_query_single(chk, &r2, 2, &tid, 2, &ap) : -1;
+                int crc = chk ? db_stmt_query_single(chk, &r2, 1, &tid, 2, &ap) : -1;
                 int n_scoped = (crc == 0 && r2 && r2->type == JSON_OBJECT)
                     ? atoi(json_get_string(r2, "n", "0")) : 0;
                 if (chk) db_stmt_close(chk);

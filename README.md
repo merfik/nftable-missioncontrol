@@ -1,11 +1,25 @@
 # nftable-missioncontrol
 
-[![Build](https://img.shields.io/badge/build-passing-brightgreen)](https://github.com/merfik/nftable-missioncontrol)
+[![CI](https://github.com/merfik/nftable-missioncontrol/actions/workflows/ci.yml/badge.svg)](https://github.com/merfik/nftable-missioncontrol/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Debian](https://img.shields.io/badge/Debian-13_(trixie)-A81D33)](https://www.debian.org/)
 [![C](https://img.shields.io/badge/C-17-blue)](https://en.wikipedia.org/wiki/C_(programming_language))
 
 **Production-grade nftables web GUI** - Manage nftables rules through a modern web interface. Built for Debian 13 (Trixie) with security-first architecture.
+
+![Firewall rules view](docs/images/firewall.png)
+
+## Screenshots
+
+Captured from a lab panel managed by
+[dc3lab-mc](https://github.com/merfik/dc3lab-mc); all screenshots are
+project-authored from the running UI.
+
+| Rule editor | Cluster servers |
+| --- | --- |
+| ![Add rule visual builder](docs/images/firewall-editor.png) | ![Cluster servers and replication status](docs/images/cluster.png) |
+| **Web terminal** | **Audit log** |
+| ![Web terminal session](docs/images/terminal.png) | ![Audit log](docs/images/audit.png) |
 
 ## Features
 

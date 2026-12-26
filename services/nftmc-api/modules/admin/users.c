@@ -59,7 +59,7 @@ static int other_admin_count(db_pool_t *pool, int exclude_id, int tenant_id) {
         "SELECT COUNT(*) AS n FROM users WHERE role='admin' AND id<>? AND tenant_id=?");
     json_value_t *result = NULL;
     int n = -1;
-    if (stmt && db_stmt_query_single(stmt, &result, 2, &exclude_id, 1, &tenant_id) == 0) {
+    if (stmt && db_stmt_query_single(stmt, &result, 1, &exclude_id, 1, &tenant_id) == 0) {
         n = atoi(json_get_string(result, "n", "0"));
     }
     if (stmt) db_stmt_close(stmt);
@@ -310,7 +310,7 @@ static int handle_user_bindings_create(http_request_t *req, http_response_t *res
     /* The target user must exist in the caller's tenant. */
     MYSQL_STMT *ucheck = db_prepare(conn, "SELECT id FROM users WHERE id=? AND tenant_id=?");
     json_value_t *urow = NULL;
-    int ucr = ucheck ? db_stmt_query_single(ucheck, &urow, 2, &user_id, 1, &tenant_id) : -1;
+    int ucr = ucheck ? db_stmt_query_single(ucheck, &urow, 1, &user_id, 1, &tenant_id) : -1;
     if (ucheck) db_stmt_close(ucheck);
     int user_ok = (ucr == 0 && urow && urow->type == JSON_OBJECT);
     json_free(urow);
