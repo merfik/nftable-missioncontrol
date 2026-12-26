@@ -5,6 +5,12 @@ and remote-terminal changes: one control panel (`main`) plus two managed
 nodes. The same layout works on Proxmox, QEMU/libvirt, or any hypervisor that
 gives the VMs L2 connectivity.
 
+The maintained lab harness (libvirt profiles, BMC/OOB emulation,
+provisioning, smoke checks, fault injection) lives in its own repository:
+[dc3lab-mc](https://github.com/merfik/dc3lab-mc).
+For the panel-against-live-nodes integration (mTLS enrolment, proxies,
+regression history) see `docs/integration/nftmc.md` in that repo.
+
 The `v0.5.1` reference run used three Debian 13 VMs: an existing main panel
 (`devil-lab`) and two managed nodes. As a lab shortcut, the same project
 directory was copied to the hosts so build inputs, errors and logs could be

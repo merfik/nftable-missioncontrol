@@ -58,7 +58,8 @@
 
 Full guide: [docs/INSTALL.md](docs/INSTALL.md). Manual step-by-step:
 [docs/MANUAL-INSTALL.md](docs/MANUAL-INSTALL.md). Multi-VM lab and integration
-testing: [docs/MULTI-VM-LAB.md](docs/MULTI-VM-LAB.md).
+testing: [docs/MULTI-VM-LAB.md](docs/MULTI-VM-LAB.md) — the lab harness itself
+lives in [dc3lab-mc](https://github.com/merfik/dc3lab-mc).
 
 ```bash
 # 1. Download and extract

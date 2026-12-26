@@ -24,6 +24,7 @@ node --check web/js/app.js
 
 # Multi-VM testing
 # see docs/MULTI-VM-LAB.md and docs/HA-REPLICATION.md
+# lab harness repo: https://github.com/merfik/dc3lab-mc
 ```
 
 Guidelines:
