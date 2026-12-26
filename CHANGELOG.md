@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- GitHub Actions CI workflow (`.github/workflows/ci.yml`): Release build,
+  full `ctest` suite, `bash -n` + `shellcheck deploy/*.sh`, and ES-module JS
+  syntax checks on pushes to `main` and pull requests; README badge now
+  reflects live CI status.
+- UI screenshots in `docs/images/` (firewall rules, rule editor, cluster,
+  web terminal, audit log) referenced from the README.
+- Unit tests for JSON number serialization and additional adversarial
+  cluster endpoint/fingerprint/proxy-allowlist cases.
+
+### Fixed
+- JSON integer serialization: integral values now emit plain decimal digits
+  (`"http_status":200` instead of `2e+02`), while non-integers keep full
+  round-trip precision. (`shared/c/nftmc_json.c`)
+- Prepared-statement parameter binding: 16 call sites passed integer IDs
+  with the string type code (`2`, `char **`), so `strlen()` read past stack
+  integers and crashed the API (e.g. chain/rule list and create, approval
+  lookups, alert rule writes, rollout target checks). They now bind as
+  `int` (`1`).
+- ShellCheck findings in `deploy/` (SC2015, SC2029, SC2034, SC2318).
+
 ## [0.8.0] - 2026-12-26
 
 ### Changed
