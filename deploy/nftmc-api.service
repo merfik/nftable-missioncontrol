@@ -1,0 +1,44 @@
+[Unit]
+Description=nftable-missioncontrol API
+After=network.target mariadb.service
+
+[Service]
+Type=simple
+User=nftmc
+Group=www-data
+SupplementaryGroups=nftmc
+RuntimeDirectory=nftmc
+RuntimeDirectoryMode=2750
+ExecStartPre=/bin/rm -f /run/nftmc/nftmc.sock
+ExecStart=/opt/nftmc/bin/nftmc-api
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=5
+
+# Sandboxing. NoNewPrivileges and CapabilityBoundingSet are intentionally
+# left unset: the service must run `sudo nft` for firewall operations.
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+# AF_UNIX: API socket + MariaDB. AF_INET/AF_INET6: ping and shell tools.
+# AF_NETLINK: nft, ss, ip neigh.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# The service never needs to write under /opt/nftmc (binaries are installed
+# by root); keeping the binary dir read-only limits what a compromised API
+# process can persist. Writable state lives in the log/backup/runtime dirs.
+ReadOnlyPaths=/opt/nftmc
+ReadWritePaths=/var/log/nftmc /run/nftmc /var/lib/nftmc
+
+[Install]
+WantedBy=multi-user.target

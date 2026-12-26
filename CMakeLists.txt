@@ -1,0 +1,29 @@
+cmake_minimum_required(VERSION 3.16)
+project(nftable-missioncontrol VERSION 0.8.0 LANGUAGES C)
+
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+option(WITH_HARDENING "Enable compiler hardening flags" ON)
+option(BUILD_SHARED_LIBS "Build shared libraries" OFF)
+option(WITH_EE "Build optional extra modules (ee/)" ON)
+
+if(WITH_HARDENING)
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE")
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -pie -Wl,-z,relro,-z,now")
+endif()
+
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra -Wpedantic -Werror")
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(MARIADB REQUIRED mariadb)
+find_package(OpenSSL REQUIRED)
+
+enable_testing()
+
+add_subdirectory(shared/c)
+add_subdirectory(services/nftmc-api)
+if(WITH_EE)
+    add_subdirectory(ee)
+endif()

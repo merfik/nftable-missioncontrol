@@ -1,0 +1,10 @@
+[Unit]
+Description=nftmc automatic failover watchdog (fenced)
+Documentation=https://github.com/merfik/nftable-missioncontrol/blob/main/deploy/AUTO-FAILOVER.md
+After=network-online.target mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nftmc-auto-failover run
+User=root

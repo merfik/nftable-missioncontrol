@@ -1,0 +1,21 @@
+nftable-missioncontrol
+Copyright 2024-2026 nftable-missioncontrol contributors
+
+This product is licensed under the MIT License (see LICENSE).
+Project: https://github.com/merfik/nftable-missioncontrol
+
+Runtime/linked third-party components (not covered by this project's
+license; they keep their own terms):
+
+- OpenSSL - Apache License 2.0
+- MariaDB Connector/C - GNU Lesser General Public License 2.1
+- MariaDB Server - GNU General Public License 2.0 (runtime service)
+- nginx - BSD 2-Clause (runtime service)
+
+See the Debian packages installed on a deployment for the complete license
+texts and notices of runtime dependencies.
+
+Licensing note: releases 0.1.0 through 0.7.0 were distributed under the
+Apache License 2.0. That license continues to apply to those artifacts for
+existing recipients (relicensing is not retroactive). MIT applies to 0.8.0
+and later releases.

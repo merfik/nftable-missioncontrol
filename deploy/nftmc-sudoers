@@ -1,0 +1,4 @@
+# nftable-missioncontrol: the API may only run nft in apply/check mode.
+# Extend deliberately if new nft operations are added.
+nftmc ALL=(root) NOPASSWD: /usr/sbin/nft -f *
+nftmc ALL=(root) NOPASSWD: /usr/sbin/nft -c -f *

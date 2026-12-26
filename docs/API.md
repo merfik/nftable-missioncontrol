@@ -1,0 +1,475 @@
+# API Reference
+
+Base URL: `http://localhost/api/v1` (proxied by nginx to
+`/run/nftmc/nftmc.sock`).
+
+## Authentication
+
+All endpoints except `/health` and `/auth/login` require a Bearer token:
+
+```bash
+Authorization: Bearer <token>
+```
+
+Tokens are created by `POST /auth/login` (24 h expiry, one active session per
+user). Roles:
+
+| Role | Permissions |
+|------|-------------|
+| `viewer` | read-only (GET/HEAD) |
+| `operator` | viewer + firewall changes (`/firewall/*`) |
+| `admin` | everything, including `/users` and `/audit` |
+
+### Login
+
+**POST** `/auth/login`
+
+```json
+{"username": "admin", "password": "admin"}
+```
+
+**200:**
+
+```json
+{"token": "64 hex chars", "user_id": 1, "username": "admin", "role": "admin", "tenant_id": 1, "expires_in": 86400}
+```
+
+**401** invalid credentials, **429** too many attempts (5 failures per IP →
+15 minute lockout, `Retry-After: 900`).
+
+### Logout
+
+**POST** `/auth/logout` (Bearer) → `204`, deletes the session.
+
+### Current user
+
+**GET** `/auth/me` (Bearer or client certificate) →
+`{"username","role","tenant_id","auth"}` where `auth` is `password` or
+`client_cert`.
+
+### MFA (TOTP)
+
+| Method | Path | Body / result |
+|--------|------|---------------|
+| GET | `/auth/mfa` | `{"enabled":bool}` |
+| POST | `/auth/mfa/setup` | `{"password":"...","code":"123456"?}` → `{"secret","uri"}` (stores a pending secret). Step-up required: the current password is always required, and a valid current TOTP code is required when MFA is already enabled. |
+| POST | `/auth/mfa/activate` | `{"code":"123456"}` → `{"enabled":true,"relogin_required":true}`. Activating revokes **all** sessions for the user. |
+| POST | `/auth/mfa/disable` | `{"password":"..."}` → `204` |
+
+When MFA is enabled, `/auth/login` requires a `code` field; without it the API
+returns `401 {"error":"mfa_required"}`. Secrets are base32 (RFC 4648), codes are
+standard 6-digit TOTP (SHA-1, 30 s period, ±1 step window). Ops helper:
+`nftmc-api --totp <base32-secret>`.
+
+## Health
+
+**GET** `/health` → `{"status":"ok","service":"nftmc-api"}` (no auth). Liveness only.
+
+**GET** `/health/deep` → checks MariaDB as well (no auth):
+`{"status":"ok","service":"nftmc-api","db":"ok"}` with HTTP 200, or
+`{"status":"degraded","db":"unavailable"}` with HTTP 503. Use this URL for
+failover/fencing health checks so a panel with a dead database is not
+considered healthy.
+
+## Firewall
+
+All paths are under `/api/v1/firewall/`. Mutations require `operator` or
+`admin`; reads require any authenticated role.
+
+### Tables
+
+| Method | Path | Body |
+|--------|------|------|
+| GET | `/tables` | — |
+| POST | `/tables` | `{"family":"inet","name":"filter"}` |
+| GET | `/tables/{id}` | — |
+| DELETE | `/tables/{id}` | — |
+
+`family` is one of `ip, ip6, inet, arp, bridge, netdev`; names match
+`[A-Za-z0-9_.-]{1,63}`. Tables are scoped to the session tenant.
+
+### Chains
+
+| Method | Path | Body |
+|--------|------|------|
+| GET | `/tables/{table_id}/chains` | — |
+| POST | `/tables/{table_id}/chains` | `{"name","type","hook","priority","policy"}` |
+| GET | `/chains/{id}` | — |
+| DELETE | `/chains/{id}` | — |
+
+`type`: `filter|route|nat`; `hook`: `prerouting|input|forward|output|postrouting|ingress|egress`
+(empty for a regular chain); `policy`: `accept|drop`.
+
+### Rules
+
+| Method | Path | Body |
+|--------|------|------|
+| GET | `/chains/{chain_id}/rules` | — |
+| POST | `/chains/{chain_id}/rules` | `{"index","expr"}` or `{"expr_raw","comment"}` |
+| GET | `/rules/{id}` | — |
+| PUT | `/rules/{id}` | `{"index","expr"}` / `{"expr_raw"}` / `{"comment"}` |
+| DELETE | `/rules/{id}` | — |
+| GET | `/rules/{id}/render` | — → `{"success","nft","error"}` |
+
+`expr` is an AST object (see below), or use `expr_raw` for a single raw nft
+statement (no `;`, newlines, braces, quotes or `flush/delete/table/...`
+keywords). `index` < 0 appends to the end. Updates bump `expr_version`.
+
+**AST v1** — `{"statements":[...], "comment":"optional"}`. Statement types:
+`match, action, counter, log, limit, queue, reject, drop, accept, jump, goto,
+return, dnat, snat, masquerade, redirect, set, map, meter, ct, meta, payload,
+fib, osf, socket, tproxy, dup, fwd, notrack, flow, reset, synproxy`.
+
+Example:
+
+```json
+{"statements":[
+  {"type":"match","left":"tcp dport","op":"in","right":[22,80,443]},
+  {"type":"accept"}
+],"comment":"web + ssh"}
+```
+
+### Export / import
+
+| Method | Path | Body |
+|--------|------|------|
+| GET | `/export` | — (`?format=nft` returns the nft script instead of JSON) |
+| POST | `/import` | export document, optionally `{"replace": true}` |
+
+The JSON export contains `{version, tenant_id, tables:[{family,name,chains:[{name,type,hook,priority,policy,rules:[{index,expr,expr_raw,comment}]}]}]}`.
+Import validates the whole document first (names, families, chain attributes, every
+rule must render), then applies it in a single DB transaction; `replace: true`
+deletes the tenant's tables first. Response:
+`{"success":true,"replaced":bool,"tables":N,"chains":N,"rules":N}`.
+
+### Apply / backup / restore
+
+| Method | Path | Body |
+|--------|------|------|
+| POST | `/apply` | `{"dry_run": true}` |
+| POST | `/backup` | `{"file":"/var/lib/nftmc/backup.nft"}` |
+| POST | `/restore` | `{"file":"/var/lib/nftmc/backup.nft"}` |
+
+`/apply` always validates with `nft -c -f` first; on failure it returns `400`
+with the nft error and stores it in `nft_rules.render_error`. A successful
+apply replaces each managed table atomically (idempotent). Backup/restore
+paths must be under `/var/lib/nftmc/`.
+
+## Users (admin only)
+
+| Method | Path | Body |
+|--------|------|------|
+| GET | `/users` | — |
+| POST | `/users` | `{"username","password","role"}` |
+| GET | `/users/{id}` | — |
+| PUT | `/users/{id}` | `{"role"}` and/or `{"password"}` |
+| DELETE | `/users/{id}` | — |
+
+Passwords need ≥ 8 characters. Changing a role or password revokes that
+user's sessions. The last admin and your own account cannot be deleted.
+
+## Audit (admin only)
+
+**GET** `/audit?limit=N` (1–1000, default 100) → newest-first array of
+`{id, tenant_id, user_id, username, action, target_type, target_id, ip, diff, created_at}`.
+
+`diff.status` holds the HTTP status of the audited request (e.g. `403`, `400`
+for a failed nft validation, `429` for rate-limited logins).
+
+## Metrics (admin only)
+
+**GET** `/metrics` → Prometheus text exposition format (`text/plain`,
+version 0.0.4):
+
+```
+nftmc_http_requests_total 123
+nftmc_http_responses_total{class="2xx"} 100
+nftmc_http_responses_total{class="4xx"} 23
+nftmc_http_auth_rejected_total 5
+nftmc_http_access_denied_total 2
+nftmc_auth_login_failures_total 4
+nftmc_auth_login_rate_limited_total 1
+nftmc_auth_cert_logins_total 0
+nftmc_uptime_seconds 86400
+```
+
+Example scrape config:
+
+```yaml
+scrape_configs:
+  - job_name: nftmc
+    scheme: http
+    authorization:
+      credentials: <admin session token>
+    static_configs:
+      - targets: ["panel.example.com"]
+    metrics_path: /api/v1/metrics
+```
+
+## Cluster
+
+A cluster node runs its own `nftmc-api` and is reached by the main panel over
+HTTPS with a client certificate. Manage enrolment with `deploy/cluster.sh`.
+
+### Server registry
+
+| Method | Path | Access | Description |
+|--------|------|--------|-------------|
+| GET | `/cluster/servers` | any authenticated | List servers with health fields |
+| POST | `/cluster/servers` | admin | Add a server |
+| GET | `/cluster/servers/{id}` | any authenticated | Server detail |
+| PUT | `/cluster/servers/{id}` | admin | Update name/endpoint/pin/role/priority/enabled/TLS verify |
+| DELETE | `/cluster/servers/{id}` | admin | Remove a server |
+| POST | `/cluster/servers/{id}/test` | admin | Probe `GET /api/v1/health` now |
+| POST | `/cluster/servers/{id}/promote` | admin | Make this node primary, demote others |
+
+Server fields: `name`, `endpoint` (`https://host[:port]` only),
+`cert_fingerprint` (optional SHA-256 pin), `role`
+(`primary`/`secondary`/`standalone`), `priority` (0-1000), `enabled`,
+`tls_verify`, and read-only `status`, `last_seen`, `last_error`, `latency_ms`.
+
+### Proxying node APIs
+
+**ANY** `/cluster/servers/{id}/proxy/<path>?<query>` forwards to
+`https://<endpoint>/api/v1/<path>?<query>`.
+
+- Allowed first segments: `firewall`, `network`, `system`, `diagnostics`,
+  `users`, `audit`, `metrics`.
+- `auth/*` and `cluster/*` cannot be proxied. `..`, `//` and `\` are rejected.
+- The main panel applies RBAC to the inner path: viewers get reads, operators
+  keep firewall mutations, admins get everything.
+- The browser's `Authorization`/`Cookie` headers are not forwarded.
+- Node failures return `502` with a plain-text reason.
+
+### Remote terminal
+
+**GET** `/cluster/servers/{id}/terminal?cols=80&rows=24` upgrades to a
+WebSocket and relays to the node's `/api/v1/terminal`. The browser token is
+validated by the main panel; the node sees only the cluster client
+certificate. Frame format matches the local terminal. Admin only.
+
+## Groups, tags and policies
+
+Group, tag and template mutations are admin-only; reads and rollout previews
+are available to any authenticated user. All objects are tenant-scoped.
+
+### Groups
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/groups` | List groups with `server_count` |
+| POST | `/groups` | Create (`name`, `description`) |
+| GET | `/groups/{id}` | Group detail |
+| PUT | `/groups/{id}` | Update name/description |
+| DELETE | `/groups/{id}` | Delete group and memberships |
+| GET | `/groups/{id}/servers` | Servers in the group |
+| POST | `/groups/{id}/servers` | Add member (`server_id`) |
+| DELETE | `/groups/{id}/servers/{serverId}` | Remove member |
+
+### Tags
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/tags` | List tags |
+| POST | `/tags` | Create (`name`, `color`) |
+| PUT | `/tags/{id}` | Update |
+| DELETE | `/tags/{id}` | Delete |
+| GET | `/cluster/servers/{id}/tags` | Tags assigned to a server |
+| PUT | `/cluster/servers/{id}/tags` | Replace assignment (`tag_ids` array) |
+
+### Policy templates
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/policy-templates` | List templates |
+| POST | `/policy-templates` | Create (`name`, `kind`, `description`, `payload`) |
+| GET | `/policy-templates/{id}` | Template plus current payload/checksum |
+| PUT | `/policy-templates/{id}` | Rename / change description |
+| DELETE | `/policy-templates/{id}` | Delete template and versions |
+| GET | `/policy-templates/{id}/versions` | Version history |
+| POST | `/policy-templates/{id}/versions` | Add version (`payload`) |
+
+`kind` is `firewall_baseline` (import the payload document, then apply) or
+`firewall_apply` (apply the node's current database ruleset; payload
+`{"apply":true}`). For `firewall_baseline` the payload is the document returned
+by `GET /firewall/export`, plus optional booleans: `replace` (default false)
+and `apply` (default true). Versions are immutable and checksummed.
+
+### Rollouts
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/rollouts` | List with target/applied/failed counts |
+| POST | `/rollouts` | Create for a template and group (`group_id` or `server_ids`, `canary_server_id`, `mode`, `batch_size`, `max_failures`) |
+| GET | `/rollouts/{id}` | Rollout detail with per-target status |
+| GET | `/rollouts/{id}/preview` | Live per-node diff against the template |
+| POST | `/rollouts/{id}/start` | Apply to the canary |
+| POST | `/rollouts/{id}/advance` | Apply the next batch |
+| POST | `/rollouts/{id}/abort` | Abort; pending targets are skipped |
+| POST | `/rollouts/{id}/rollback` | Restore the saved pre-rollout state |
+
+Rollout states: `pending`, `canary_running`, `canary_ok`, `rolling`, `paused`,
+`failed`, `completed`, `aborted`, `rolled_back`. Target states: `pending`,
+`running`, `applied`, `failed`, `skipped`, `rolled_back`, `rollback_failed`.
+Each target apply snapshots the node's export first, then calls the node's
+`firewall/import` and (unless disabled) `firewall/apply`.
+
+## Scoped roles and approvals
+
+The role on the user record is the global role. `role_bindings` grant a role
+for one node or one group; the effective role for a node request is the
+highest of the global role and the matching bindings. Scoped roles apply to
+`/cluster/servers/{id}/...` requests (proxy, terminal and registry mutations).
+
+### Role bindings (admin only)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/users/{id}/bindings` | List bindings with scope names |
+| POST | `/users/{id}/bindings` | Add `{"role":"operator","scope_type":"group","scope_id":3}` |
+| DELETE | `/users/{id}/bindings/{bindingId}` | Remove a binding |
+
+`scope_type` is `global` (`scope_id` 0), `group` or `server`.
+
+### Approval requests
+
+When an enabled approval policy matches a high-impact action:
+
+1. Call the action normally. Without `X-Approval-Id` the API returns `428`
+   and creates (or reuses) a pending request:
+   `{"error":"approval_required","approval_id":1,"action":"firewall.apply", ...}`
+2. A different user with a sufficient role approves it:
+   `POST /approvals/{id}/approve`.
+3. Retry the **same** action with `X-Approval-Id: <id>`. The approval is
+   single-use, expiring and bound to the action, target and payload hash.
+
+| Method | Path | Access | Description |
+|--------|------|--------|-------------|
+| GET | `/approvals?status=pending` | any authenticated | List requests (100 max) |
+| GET | `/approvals/{id}` | any authenticated | Request detail with payload |
+| POST | `/approvals/{id}/approve` | role-checked | Vote approve (`{"comment":"..."}`); returns `{status, approvals, required}` |
+| POST | `/approvals/{id}/reject` | role-checked | Vote reject (closes the request) |
+
+Requesters can never approve their own requests. The approver's effective
+role must be at least the policy's `approver_role`.
+
+The `payload` of a request is only returned in full to the requester, to
+admins, and to users whose effective role meets the policy's `approver_role`;
+everybody else receives `{"redacted":true,...}`. Approval payloads must never
+contain secrets (password digests, tokens): they are stored in the database
+and readable by eligible approvers.
+
+### Approval policies (admin only)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/approval-policies` | List policies |
+| POST | `/approval-policies` | Create (`action`, `scope_type`, `scope_id`, `approver_role`, `expires_minutes`, `required_approvals`, `enabled`) |
+| PUT | `/approval-policies/{id}` | Replace policy fields |
+| DELETE | `/approval-policies/{id}` | Delete |
+
+Only actions with a matching enabled policy are guarded. `required_approvals`
+is 1-5: each approver may vote once, and the request is approved when enough
+distinct approvers have approved. Recommended actions:
+`firewall.apply`, `firewall.restore`, `cluster.server.delete`,
+`cluster.server.promote`, `rollout.start`, `rollout.advance`, `users.update`,
+`replication.promote`.
+
+## Alerts
+
+The main panel's monitor thread records events for node health, certificate
+expiry, failed firewall applies and configuration drift. Delivery runs on a
+separate worker and never blocks request handling.
+
+### Events
+
+| Method | Path | Access | Description |
+|--------|------|--------|-------------|
+| GET | `/alerts/events?state=open` | any authenticated | List events (200 max) |
+| GET | `/alerts/events/{id}` | any authenticated | Event detail with parsed `details` |
+| POST | `/alerts/events/{id}/ack` | admin | Acknowledge |
+| POST | `/alerts/events/{id}/resolve` | admin | Resolve |
+| GET | `/alerts/summary` | any authenticated | Counts by severity and state |
+| POST | `/alerts/servers/{id}/baseline` | admin | Store the node's current export checksum as the drift baseline |
+
+Event types: `node_offline`, `node_degraded`, `cert_expiring`, `apply_failed`,
+`drift`, `replication_lag` (reserved). Events are deduplicated by
+`(tenant_id, dedupe_key)`; repeated events update `last_seen`, and only a
+resolved event that reopens triggers another notification.
+
+### Channels
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/alert-channels` | List channels |
+| POST | `/alert-channels` | Create (`name`, `kind`, `target`, `enabled`) |
+| PUT | `/alert-channels/{id}` | Update |
+| DELETE | `/alert-channels/{id}` | Delete |
+| POST | `/alert-channels/{id}/test` | Send a test notification |
+
+`kind` is `journal` (syslog), `webhook` (http/https URL) or `email` (address,
+delivered through `/usr/sbin/sendmail` when installed).
+
+### Rules
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/alert-rules` | List rules with channel names |
+| POST | `/alert-rules` | Create (`event_type`, `severity`, `channel_id`, `min_interval_seconds`, `enabled`) |
+| PUT | `/alert-rules/{id}` | Update |
+| DELETE | `/alert-rules/{id}` | Delete |
+
+Without a matching enabled rule, events are recorded but not delivered.
+
+## Replication
+
+| Method | Path | Access | Description |
+|--------|------|--------|-------------|
+| GET | `/replication/status` | any authenticated | Local MariaDB replication state |
+
+Returns `role` (`primary`/`standby`/`standalone`), `server_id`, `read_only`,
+`log_bin`, `binlog_format`, GTID positions, replica IO/SQL state,
+`seconds_behind_master`, and the raw `master`/`replica` rows. See
+[HA-REPLICATION.md](HA-REPLICATION.md) for the standby setup, SSH tunnel and
+fenced promotion runbook.
+
+## Terminal (admin only)
+
+**GET** `/api/v1/terminal?cols=80&rows=24` upgrades to a WebSocket
+(`Sec-WebSocket-Protocol: bearer.<token>`, since browsers cannot set
+Authorization headers on WebSocket; mTLS also works). The shell runs as the
+unprivileged `nftmc` user (`/bin/bash -l`). Limits and idle timeout are
+configurable (`terminal_max`, `terminal_max_per_user`,
+`terminal_idle_seconds`). Sessions are recorded in `terminal_sessions`.
+
+- Client → server (text JSON): `{"type":"input","data":"ls\n"}`,
+  `{"type":"resize","cols":120,"rows":30}`
+- Server → client (binary frames): raw PTY output (UTF-8 stream)
+- Close reason (text frame) is sent before an idle/limit close when possible.
+
+## Diagnostics
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/diagnostics/ping?host=<ip-or-name>` | Runs `ping -c 2`; host is strictly validated (no option injection) |
+| GET | `/diagnostics/sockets` | `ss -tuna` |
+| GET | `/diagnostics/neighbors` | `ip neigh show` |
+| GET | `/diagnostics/conntrack` | `conntrack -L` (reports "command not found" if absent) |
+
+All return `{"success":bool,"exit_code":N,"output":"..."}` (ping also echoes `host`).
+
+## Network / System
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/network/interfaces` | `ip -j addr show` |
+| GET | `/network/routes` | `ip -j route show` |
+| GET | `/system/services` | `systemctl` unit list |
+| GET | `/system/logs` | last 100 journal entries |
+
+## Errors
+
+Plain-text bodies (`Invalid ID`, `Forbidden`, `Table already exists or DB
+error`, …) with standard status codes: `400` validation, `401`
+unauthenticated, `403` forbidden, `404` not found, `409` conflict, `429`
+rate-limited, `500` server error.

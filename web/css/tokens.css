@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: MIT */
+/* nftable-missioncontrol design tokens - matched to wg-missioncontrol */
+:root {
+  color-scheme: dark;
+  --bg: #0a0f14;
+  --bg-2: #0d141b;
+  --bg-elevated: #121a23;
+  --surface: #121a23;
+  --surface-2: #0f171f;
+  --surface-3: #18222d;
+  --surface-hover: #1a2633;
+  --border: #223140;
+  --border-strong: #314659;
+  --border-subtle: #182330;
+  --text: #e8eef4;
+  --text-muted: #93a4b5;
+  --text-faint: #66798b;
+  --text-inverse: #081118;
+  --accent: #2dd4d9;
+  --accent-strong: #15b8c0;
+  --accent-soft: rgba(45, 212, 217, 0.12);
+  --accent-border: rgba(45, 212, 217, 0.35);
+  --accent-contrast: #062326;
+  --success: #43d89d;
+  --warning: #f2bf5a;
+  --danger: #ff7b7b;
+  --info: #7db2ff;
+  --success-bg: rgba(67, 216, 157, 0.12);
+  --warning-bg: rgba(242, 191, 90, 0.13);
+  --danger-bg: rgba(255, 123, 123, 0.12);
+  --info-bg: rgba(125, 178, 255, 0.12);
+  --font-sans: "IBM Plex Sans", "Avenir Next", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+  --fs-xs: 11px; --fs-sm: 12px; --fs-md: 13px; --fs-base: 14px; --fs-lg: 16px; --fs-xl: 20px; --fs-2xl: 28px;
+  --lh-tight: 1.2; --lh: 1.5;
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-7: 32px; --sp-8: 40px;
+  --radius-xs: 4px; --radius-sm: 6px; --radius: 10px; --radius-lg: 14px; --radius-pill: 999px;
+  --sidebar-width: 252px; --topbar-height: 64px; --content-max: 1520px;
+  --shadow: 0 16px 40px rgba(0,0,0,0.35);
+  --shadow-sm: 0 4px 14px rgba(0,0,0,0.25);
+  --ring: 0 0 0 2px rgba(45,212,217,0.25);
+  --transition: 140ms ease;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f5f7fa; --bg-2: #eef3f7; --bg-elevated: #ffffff;
+  --surface: #ffffff; --surface-2: #f7f9fc; --surface-3: #eef3f7;
+  --surface-hover: #edf4f8;
+  --border: #d6e0ea; --border-strong: #b9c9d8; --border-subtle: #e4ebf2;
+  --text: #14202b; --text-muted: #5c6f81; --text-faint: #7a8b9b; --text-inverse: #f7fbfd;
+  --accent: #0ea5ad; --accent-strong: #0b8a91;
+  --accent-soft: rgba(14,165,173,0.1); --accent-border: rgba(14,165,173,0.35);
+  --accent-contrast: #ffffff;
+  --success: #179a6e; --warning: #b97a13; --danger: #dc4f5a; --info: #3a78d8;
+  --success-bg: rgba(23,154,110,0.1); --warning-bg: rgba(185,122,19,0.1);
+  --danger-bg: rgba(220,79,90,0.1); --info-bg: rgba(58,120,216,0.1);
+  --shadow: 0 14px 34px rgba(20,32,43,0.1);
+  --shadow-sm: 0 4px 12px rgba(20,32,43,0.06);
+  --ring: 0 0 0 2px rgba(14,165,173,0.18);
+}

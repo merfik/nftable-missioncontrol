@@ -1,0 +1,6 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Wrapper to fix runtime directory permissions
+chgrp www-data /run/nftmc
+chmod 2750 /run/nftmc
+exec /opt/nftmc/bin/nftmc-api

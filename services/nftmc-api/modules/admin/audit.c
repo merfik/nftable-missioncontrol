@@ -1,0 +1,56 @@
+/* SPDX-License-Identifier: MIT */
+#define _GNU_SOURCE
+#include "admin.h"
+#include "nftmc_json.h"
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
+static int session_tenant_id(http_request_t *req) {
+    if (req->session) {
+        const char *t = json_get_string(req->session, "tenant_id", NULL);
+        if (t) return atoi(t);
+    }
+    return 1;
+}
+
+static int handle_audit_list(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    int limit = 100;
+    const char *requested = http_get_query_param(req->query, "limit");
+    if (requested && *requested) {
+        limit = atoi(requested);
+        if (limit < 1) limit = 100;
+        if (limit > 1000) limit = 1000;
+    }
+    int tid = session_tenant_id(req);
+
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    /* Tenant-scoped: admins must never read another tenant's audit rows. */
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT a.id, a.tenant_id, a.user_id, u.username, a.action, a.target_type, "
+        "a.target_id, a.ip, a.diff, a.created_at "
+        "FROM audit_log a LEFT JOIN users u ON u.id=a.user_id AND u.tenant_id=a.tenant_id "
+        "WHERE a.tenant_id=? "
+        "ORDER BY a.id DESC LIMIT ?");
+    json_value_t *result = NULL;
+    int rc = stmt ? db_stmt_query(stmt, &result, 2, &tid, 1, &limit) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0) { json_free(result); return http_response_text(res, 500, "DB query failed"); }
+    return http_response_json(res, 200, result);
+}
+
+int audit_register_routes(http_server_t *srv, db_pool_t *pool) {
+    http_server_add_route(srv, "GET", "/api/v1/audit", handle_audit_list, pool);
+    return 0;
+}
+
+int audit_init(db_pool_t *pool) {
+    (void)pool;
+    return 0;
+}
+
+void audit_shutdown(void) {
+}

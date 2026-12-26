@@ -1,0 +1,385 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.8.0] - 2026-12-26
+
+### Changed
+- **Codebase unified under MIT.** The project has been MIT-licensed since
+  its first public release (0.1.0); this release consolidates it into a
+  single MIT-licensed tree. The abandoned Community/Enterprise split is
+  dissolved: the Enterprise modules are vendored in-tree and the commercial
+  edition gate is removed. See `LICENSE`.
+- Consolidated the HA-review hardening work (fencing, promotion, replication)
+  with the full security-audit remediation (see `AUDIT_0.7.0.md`) into one
+  tree. Automatic failover remains disabled pending STONITH/quorum design.
+
+### Added
+- Database-aware readiness probe `GET /api/v1/health/deep` (HTTP 503 when MariaDB
+  is unavailable).
+- Persistent fence hold after promotion (`fence.sh hold` / `release-hold`,
+  watchdog re-fencing, `auto-failover.sh clear-fence`).
+- Power fencing hardening from the HA review: required BMC identity for
+  automatic fencing, post-fence reachability re-check, a shared HA lock across
+  fence/promote/demote/watchdog, persisted `read_only` state after promotion,
+  relay-log drain before promotion, bounded backend calls, config ownership
+  checks and Redfish credentials removed from the command line.
+- Power fencing (`deploy/fence.sh`) for control-plane promotion with command,
+  Redfish and IPMI backends; `replication.sh promote` requires a verified
+  power-off when `/etc/nftmc/fence.cnf` exists.
+- CE SDK generator (`deploy/make-sdk.sh`) exporting headers, static libraries
+  and a CMake package (`nftmc::sdk`) for out-of-tree modules, documented in
+  `docs/EXTENSIONS.md`.
+- `--hash-password-stdin` / `--check-password-stdin` CLI modes (passwords off
+  the process command line).
+
+### Fixed
+- Prepared-statement fetch loop treated `MYSQL_NO_DATA` (the normal
+  end-of-results return of `mysql_stmt_fetch`) as a fatal error and
+  discarded every completed `SELECT` result — login and all DB-backed reads
+  failed with "Invalid credentials" for correct passwords.
+  (`shared/c/nftmc_db.c`)
+- Request parser rejected an explicit `Content-Length: 0`, which the
+  in-repo HTTP client sends on every bodyless request — all panel-to-node
+  cluster calls (health probes, proxies, terminal relay) failed with HTTP
+  400. (`shared/c/nftmc_http.c`)
+- `deploy/verify.sh` login check accepted any quote-free response body as
+  a token (a plain-text 401 counted as success, masking the fetch bug
+  above); it now requires HTTP 200 plus an explicit token field.
+- `deploy/install.sh` grants the readiness probe's `SLAVE MONITOR`
+  privilege (non-fatal, MariaDB ≥ 11.8) so `SHOW REPLICA STATUS` no longer
+  logs access-denied every cycle on non-replication installs.
+- Optional SSH host-key pinning via `NFTMC_KNOWN_HOSTS` in the HA scripts.
+
+### Security
+- **Firewall tenant isolation (C-01):** every chain and rule handler now joins
+  through `nft_tables.tenant_id` (or checks ownership first) and returns 404
+  for foreign ids; export helpers are tenant-scoped; rule create/update
+  render-validate `expr` before persisting it.
+- **Audit log tenant scoping (H-04):** `GET /audit` is filtered by the session
+  tenant; the `users` join is tenant-aware.
+- **Rollout targets (H-07):** explicit `server_ids` must belong to the caller's
+  tenant; out-of-range JSON numbers are rejected.
+- **Alert delivery crash (C-02):** fixed a double-free/use-after-free when a
+  webhook channel delivered an event with details.
+- **DB result handling (H-15):** `mysql_stmt_store_result()` and fetch errors
+  are now checked (truncated or failed fetches abort instead of yielding a
+  partial ruleset); stored results are released on every exit path.
+- **MFA step-up (H-02):** `/auth/mfa/setup` requires the current password (and
+  a valid current code when MFA is enabled); activating MFA revokes all
+  sessions. The UI prompts for the password and forces re-login.
+- **Approval payloads (H-03):** password digests are no longer stored in
+  approval payloads; payloads are redacted for users who are not the
+  requester, an admin, or a role-eligible approver.
+- **mTLS hardening (C-03/H-08):** the subpath nginx snippet now overrides
+  `X-Client-Verify`/`X-Client-Fingerprint`/`X-Nftmc-Actor`/`X-Nftmc-Server` and
+  serves terminal WebSockets; the API rejects Unix-socket peers outside the
+  trusted set (`SO_PEERCRED`); mutating certificate-authenticated requests must
+  be same-origin (`Origin`/`Referer`).
+- **Cluster TLS (H-06):** `tls_verify=false` is rejected without a certificate
+  pin, and `cluster_tls_opts()` fails closed.
+- **HTTP parser (H-01/M-01/M-02):** `strtok_r` replaces the racy `strtok`;
+  more than 64 headers is a 400 instead of silent header drops;
+  `Content-Length` is strictly parsed (single header, digits only, bounded).
+- **JSON parser (M-10):** nesting depth is capped at 64; `json_parse_file()`
+  validates seek/size/read results.
+- **Tenant consistency (M-43/M-46):** the last-admin guard and role-binding
+  creation are scoped to the caller's tenant.
+- **Deploy scripts (C-04/C-05/C-06/H-09/H-10/H-11):** SSH targets, users, key
+  paths, domains, hostnames, interfaces, prefixes and VRRP auth are validated
+  before interpolation into root-owned unit/keepalived/nginx/SQL material;
+  CSR subjects are SQL-escaped; the replication dump uses `mktemp` under
+  `umask 077`; promotion requires verified fencing or an explicit logged
+  `--force --reason`.
+- **Webhook SSRF (H-05):** alert webhooks require `https://`, must resolve to
+  publicly routable addresses, and the validated IP is pinned for the connect
+  (new `connect_ip` TLS option).
+- **TLS/HTTP client (H-14/M-14/M-15):** verification is on by default; strict
+  single `Content-Length`; chunked/`Transfer-Encoding` responses rejected;
+  request method and extra headers validated.
+- **No default credentials (H-16):** the installer generates a random admin
+  password (printed once) unless `ADMIN_PASSWORD` is set; passwords are passed
+  to `nftmc-api` via new `--hash-password-stdin`/`--check-password-stdin`
+  modes instead of argv.
+- **RBAC (M-22/M-23):** approval policies and alert channels are admin-only;
+  system/network/diagnostics reads require operator+; prefix matching is
+  boundary-safe.
+- **Approvals/rollouts (M-28/M-32/M-33/M-34/M-35):** firewall imports can
+  require approval; decisions run in a locked transaction; rollout
+  start/advance/abort/rollback use atomic state and target claims; rollback
+  requires approval; `max_failures` is cumulative.
+- **Parsers (M-07/M-09/M-11/M-12/M-13/M-20):** RFC 8259 JSON numbers and
+  NUL-termination contract; allocation-failure safety; full RFC 6455 frame
+  validation; handshake no longer discards the first frame; WS entropy fails
+  closed; strict base32 and bounded TOTP windows.
+- **Command execution (M-47):** network/system modules use a new shared
+  bounded `nftmc_run_capture()` (fork/exec, timeout, kill) instead of
+  unbounded `popen()`.
+- **Misc hardening (M-17/M-19/M-21/M-42/M-44/M-45/M-48/M-50/M-54/M-55/
+  M-56/M-57/M-59/M-60):** no multi-statement SQL; CLOEXEC entropy fd;
+  IP-literal-only rate-limit keys; overflow-checked ID parsing; alert rule
+  severity filtering; audited insert failures; `connect-src 'self'`; cert
+  verification in `verify.sh`; policies UI listener leak; token duplication
+  removed; read-only binary dir in systemd; version validation in
+  `make-tarball.sh`; fail-fast migrations; cert/key match verified before
+  install.
+- **Removed dead v1 artifacts (H-13/L-09):** legacy `web/app.js`,
+  `web/style.css`, unbuilt `services/nftmc-api/nft.c` and empty plan
+  directories are gone from the tree and tarball.
+- **Terminal hardening (M-40):** child environment built before `fork`
+  (execve), CPU/FSIZE/NPROC rlimits, process-group cleanup, configured
+  limits capped to the slot tables.
+- **Alert delivery robustness (M-41):** non-blocking queue (drops counted
+  and logged), per-event fan-out cap, shorter webhook budget, bounded
+  channel test.
+- **Backup/HA scripts (M-51/M-52/M-53/M-58):** fail-loud backups with
+  NUL-safe retention; validated `--dest`/SSH targets and host-specific
+  excludes in `sync-control-plane.sh`; optional SSH host-key pinning via
+  `NFTMC_KNOWN_HOSTS`; `fence.sh` config permission checks, symlink rejection
+  and credentials off the command line.
+- **Misc (L-01/L-03/L-10):** nginx asset locations no longer shadow `/api/`;
+  `verify.sh` reports all permission drift; ARCHITECTURE.md failover/test
+  counts refreshed.
+
+### Planned
+- WebAuthn / passkeys
+- PostgreSQL support
+- Structured request tracing
+- Policy kinds beyond `firewall_baseline` and `firewall_apply`
+- Cluster: automatic failover (requires hardware/hypervisor fencing)
+- Galera / synchronous control-plane replication
+
+## [0.7.0] - 2026-12-08
+
+### Added
+- Multi-approver votes: an approval policy can require up to five distinct
+  approvers, with one vote per user and duplicate/self votes rejected.
+- `firewall_apply` policy kind: apply a node's current database ruleset
+  without importing a new document.
+- Optional keepalived VIP management (`deploy/vip.sh`) paired with manual
+  promotion; automatic failover stays disabled until STONITH is integrated.
+
+## [0.6.0] - 2026-12-07
+
+### Added
+- **Groups and tags:** named server groups and tags, with membership and
+  per-server tag assignment.
+- **Policy templates:** reusable `firewall_baseline` documents with immutable,
+  checksummed versions.
+- **Canary rollouts:** live per-node diff preview, canary-first apply, batched
+  advance, pause on failures, abort and rollback to the saved pre-apply state.
+- **Request isolation:** a bounded worker pool, per-node circuit breakers with
+  in-flight caps, parallel health probes, and cluster proxy/breaker metrics.
+- **Scoped roles:** `role_bindings` raise a user's role for a specific server
+  or group (global role remains the default).
+- **Two-person approvals:** approval policies for high-impact actions, pending
+  requests with `428` responses, single-use `X-Approval-Id` retries, and an
+  Approvals UI with policy management.
+- **Operational alerts:** node offline/degraded, certificate expiry, failed
+  firewall applies and configuration drift, with journal/webhook/email
+  channels, rules, deduplication and an Alerts UI.
+- **Control-plane replication:** `deploy/replication.sh` for MariaDB
+  primary/replica over an SSH tunnel with fenced manual promotion,
+  `deploy/sync-control-plane.sh` for standby file sync,
+  `/api/v1/replication/status` with a Cluster UI card, and replication-lag
+  alerts. See `docs/HA-REPLICATION.md`.
+- Policies UI (groups, tags, templates, rollouts) and API documentation.
+
+### Changed
+- Local mutating handlers are serialized while node and terminal traffic run
+  concurrently; shutdown signals wake the accept loop through a self-pipe.
+
+### Fixed
+- Terminal session audit inserts no longer pass a char array as `char **`.
+
+## [0.5.1] - 2026-12-07
+
+### Fixed
+- `json_get_number()` now accepts exact numeric strings, matching database
+  query results (which are stringified). Cluster server lookups (`test`,
+  `proxy`, `promote`) no longer fail with `Not found`.
+- Remote terminal relay authenticates `Sec-WebSocket-Protocol: bearer.<token>`
+  on `/api/v1/cluster/servers/{id}/terminal`, like the local terminal.
+- Terminal session audit insert uses a valid string pointer for the client IP
+  (fixes a segfault when opening a terminal).
+
+### Changed
+- Nginx hardening for the main panel (HTTP and TLS templates), nodes and the
+  vhost generated by `cluster.sh`: clear client-supplied `X-Nftmc-Actor` /
+  `X-Nftmc-Server`, enable `proxy_buffering`, disable
+  `chunked_transfer_encoding` on `/api/`, and forward
+  `Sec-WebSocket-Protocol` on terminal WebSocket upgrades.
+
+## [0.5.0] - 2026-12-07
+
+### Added
+- **Cluster support** with no agent: the main panel proxies selected API calls
+  to each node's `nftmc-api` over HTTPS using mutual TLS.
+  - `servers` registry with role, priority, enabled flag, certificate pin and
+    health (`status`, `last_seen`, `last_error`, `latency_ms`).
+  - Background health checker and on-demand `test`; manual `promote` sets the
+    primary node.
+  - `/api/v1/cluster/servers/{id}/proxy/*` allowlisted proxy with RBAC applied
+    to the inner path on the main panel.
+  - `deploy/cluster.sh` for certificate-based node enrolment and status.
+    Nodes get the main panel certificate mapped to a locked `cluster-main`
+    service user; client keys live in `/etc/nftmc/cluster`.
+- **Terminal hardening and remote terminals**
+  - Remote terminal relay to `/api/v1/cluster/servers/{id}/terminal`.
+  - Session audit table `terminal_sessions` (user, node, IP, bytes, close
+    reason).
+  - Configurable total/per-user limits and idle timeout
+    (`terminal_max`, `terminal_max_per_user`, `terminal_idle_seconds`).
+  - Cleared child environment and closed inherited descriptors.
+  - Frontend paste support, reconnect backoff and clearer status.
+- **Cluster UI:** server selector in the header, full cluster management view
+  (add/edit/delete/test/promote/use), per-server API path prefix.
+- OpenSSL is now a build dependency for outbound TLS (`libssl-dev`).
+
+### Changed
+- `docs/ARCHITECTURE.md`, `docs/API.md`, `docs/INSTALL.md`,
+  `docs/SECURITY.md` document the cluster and terminal design.
+- `ctest` now runs 10 suites (cluster URL/proxy/RBAC and terminal limit tests
+  added).
+
+### Fixed
+- Terminal paste is no longer dropped by the keydown handler.
+- Cluster certificate pins can replace chain verification for self-signed
+  nodes.
+- Cluster node vhosts redirect plain HTTP to HTTPS instead of exposing the
+  API over cleartext.
+- Outbound TLS reads/writes stop on the socket timeout instead of retrying
+  forever against a stalled node.
+- A normal shell exit is recorded as `closed`, not as a PTY error.
+
+## [0.1.0] - 2026-12-01
+
+### Added
+- Initial release of nftable-missioncontrol
+- Enterprise-grade nftables web GUI for Debian 13 (Trixie)
+- **Backend API** (C17):
+  - Unix domain socket HTTP server (custom implementation)
+  - RESTful API with full CRUD for tables, chains, rules
+  - Token-based authentication with session management
+  - nftables apply with dry-run validation
+  - Backup/restore endpoints
+  - Comprehensive audit logging
+  - Prepared statements for all SQL operations
+- **Frontend** (Vanilla JS SPA):
+  - Responsive dashboard with statistics
+  - Tables, chains, rules management interfaces
+  - Rule editor with nft syntax
+  - Apply page with dry-run preview
+  - Audit log viewer
+  - Dark/light theme support
+- **Infrastructure**:
+  - systemd service with hardening
+  - nginx reverse proxy to Unix socket
+  - MariaDB unix_socket authentication
+  - sudoers with exact command matching
+  - tmpfiles for runtime directory
+  - Wrapper script for runtime directory permissions
+- **Security**:
+  - Zero TCP listeners (Unix sockets only)
+  - MariaDB unix_socket authentication (no passwords)
+  - Prepared statements for all SQL
+  - Scoped sudoers for nft commands
+  - systemd hardening
+  - File permissions hardened
+- **Build System**:
+  - CMake with hardening flags
+  - Zero external C dependencies (libmariadb, pthread only)
+  - Custom JSON parser (no external deps)
+  - Tarball packaging script
+
+### Changed
+- N/A (initial release)
+
+### Fixed
+- N/A (initial release)
+
+### Security
+- Hardcoded UID/GID chown removed from main.c
+- Frontend JS deduplicated (removed SyntaxError-causing duplicates)
+- Database schema: hook column changed from ENUM to VARCHAR(16) to support empty string
+- sessions table: uniq_sessions_user unique constraint baked in
+- Removed NoNewPrivileges from systemd service (required for sudo nft)
+
+## [0.3.0] - 2026-12-06
+
+### Added
+- Modular `nftmc-api` layout (`core/`, `modules/{firewall,network,system}`, `shared/c`) with per-module static libraries and registrar contract
+- AST v1-to-nftables renderer covering all 32 planned statement types, nested sets, chain/table renderers and escaped comments
+- `expr_raw` override with strict UTF-8 validation and injection blocking
+- `GET /api/v1/firewall/rules/{id}/render` preview and persisted `nft_rules.render_error` from `nft -c` failures
+- Bearer-token authentication: PBKDF2-HMAC-SHA256 password hashing, login/logout/me endpoints, global HTTP auth guard, tenant scoping from the session
+- Visual AST rule builder (plus JSON and raw modes) in the firewall UI
+- Optional client-certificate (mTLS) login terminated by nginx, with `deploy/mtls.sh` for CA/certificate management and a `client_certs` table (password login stays the default)
+- `deploy/install.sh` main/node roles, `verify.sh`, `updatepasswd.sh`, `uninstall.sh` plus `docs/INSTALL.md` and `docs/MANUAL-INSTALL.md`
+- Role-based access control (viewer read-only, operator firewall changes, admin everything) enforced in the HTTP layer
+- Audit trail for every mutating request (including 403 denials, failed logins and nft validation failures) with user, client IP, action, target, status and timestamp
+- Fixed-size, bounded in-memory login rate limiter (5 attempts / 15 minute lockout per `X-Real-IP`)
+- HTTP hardening: client socket receive/send timeouts, bounded listen backlog and clean accept-error backoff
+- Unit test suites for the AST renderer, shared helpers, password hashing, RBAC, rate limiting and audit derivation (`ctest`)
+
+### Fixed
+- JSON parser now decodes escapes (`\n`, `\"`, `\uXXXX`, surrogate pairs) instead of stripping backslashes
+- `apply` is idempotent: managed tables are atomically replaced instead of duplicated on every apply
+- `nft` runs via `fork`/`execve` with a clean environment (no `popen`/`system`); backup/restore confined to `/var/lib/nftmc/`
+- Prepared statements throughout the API; strict route-id validation; fixed wrong bind type on rule updates
+- Memory leaks in JSON HTTP responses, NULL-config crash, unsafe header/body handling
+
+## [0.4.0] - 2026-12-06
+
+### Added
+- Network, services and logs UI modules wired to the existing API endpoints
+- Daily scheduled backups (`nftmc-backup.timer`, DB + ruleset + config, 7-day retention) and log rotation for `/var/log/nftmc`
+- Multi-session support: concurrent logins per user, session IP/user-agent tracking, `GET /auth/sessions`, `DELETE /auth/sessions/{id}`, `POST /auth/logout-all` and a Sessions dialog in the UI
+- Prometheus metrics endpoint (`GET /api/v1/metrics`, admin only) with HTTP, auth and uptime counters
+- Interactive terminal (admin only): WebSocket support in the HTTP server, PTY shell as the unprivileged `nftmc` user, threaded stream handling, and a dependency-free ANSI terminal in the web UI
+- Firewall configuration export/import: JSON document (or nft text) export, validated transactional import with optional replace
+- Diagnostics module and UI: ping (strictly validated host), listening sockets, neighbour table and connection tracking
+- TOTP two-factor authentication: authenticator-app setup/activation in the Security dialog, MFA-enforced login, password-confirmed disable, and a `--totp` CLI helper
+- `QUICKSTART.md` deployment checklist
+
+## [0.4.1] - 2026-12-06
+
+### Changed
+- Hardened the systemd unit (`ProtectHome`, `PrivateTmp`, address-family and
+  namespace restrictions, `LockPersonality`, `ProtectClock`, …); `sudo nft`
+  and the PTY terminal remain functional
+- Refreshed `docs/ARCHITECTURE.md` and `docs/SECURITY.md` for v2; marked the
+  v1-era `DEVELOPMENT.md`/`DEPLOYMENT.md` as legacy
+- `backup.sh` prunes `audit_log` entries older than 180 days
+
+### Removed
+- Legacy v1 `src/` tree (dead code, not built)
+
+---
+
+## Release Notes Template
+
+### [Version] - YYYY-MM-DD
+
+### Added
+- Feature descriptions
+
+### Changed
+- Changes to existing functionality
+
+### Deprecated
+- Soon-to-be removed features
+
+### Removed
+- Removed features
+
+### Fixed
+- Bug fixes
+
+### Security
+- Security improvements and fixes

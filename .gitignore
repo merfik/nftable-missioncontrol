@@ -1,0 +1,71 @@
+# Build directories
+build/
+build-*/
+build-install/
+dist/
+sdk/
+*.tar.gz
+
+# Local/pre-alpha packaging and VM provisioning helpers (not part of release history)
+deploy/make-deb.sh
+deploy/make-source-deb.sh
+deploy/provision-dev-vms.sh
+deploy/vm-bootstrap-dev-user.sh
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.*.swp
+.*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Compiled binaries
+*.o
+*.so
+*.a
+/nftmc-api
+
+# Test files
+*.log
+*.out
+
+# Package manager files (not used in this project)
+node_modules/
+package.json
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# Database files
+*.db
+*.sqlite
+*.sqlite3
+
+# Logs
+*.log
+logs/
+
+# Temporary files
+*.tmp
+*.temp
+tmp/
+temp/
+
+# System files
+*.pid
+*.sock
+
+# Backup files
+*.bak
+*.backup

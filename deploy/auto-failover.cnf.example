@@ -1,0 +1,23 @@
+# nftmc automatic failover watchdog - example configuration
+# Install as /etc/nftmc/auto-failover.cnf (0600 root).
+# DISABLED until AUTO_FAILOVER=1 AND a working fence is configured.
+
+AUTO_FAILOVER=0
+
+# Health endpoint of the current primary.
+PRIMARY_URL="http://10.16.0.17/api/v1/health"
+# Extra curl options, e.g. "-k" for a self-signed HTTPS panel.
+HEALTH_CURL_OPTS=""
+CHECK_TIMEOUT=5
+
+# Consecutive failed checks before fencing is considered.
+FAILURE_THRESHOLD=3
+# Maximum accepted replica lag when the primary is still reachable.
+MAX_LAG_SECONDS=60
+
+# Fencing is mandatory. The watchdog refuses to promote without it.
+FENCE_CONFIG=/etc/nftmc/fence.cnf
+# Defaults resolve next to auto-failover.sh (repo or co-located install);
+# uncomment and adjust only if the scripts live elsewhere, e.g.:
+#FENCE_SH=/opt/nftmc/bin/fence.sh
+#REPLICATION_SH=/opt/nftmc/bin/replication.sh
