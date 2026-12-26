@@ -165,10 +165,10 @@ against the defined SLO, with published results.
 
 ## Milestone map
 
-| Milestone | Scope | Tracking issue |
+| Milestone | Scope | Issues |
 |---|---|---|
-| v0.8.1 | CI, JSON int fix, cluster tests, shellcheck | linked in Milestones |
-| v0.9.0 | Named sets AST/storage/apply/rollback (+ #6 terminal hardening) | [#5](https://github.com/merfik/nftable-missioncontrol/issues/5) + milestone issue |
-| v0.9.5 | Threat-intel core: feeds, resolver, revisions, gated rollouts | milestone issue |
-| v0.10.0 | Feed Manager UI, hit-count telemetry, auto-rollback | milestone issue |
-| v1.0.0 | `.deb`, signed audit exports, upgrade path, chaos-tested HA, soak | milestone issue |
+| v0.8.1 | CI, JSON int fix, cluster tests, shellcheck | tracking [#8](https://github.com/merfik/nftable-missioncontrol/issues/8) · [#1](https://github.com/merfik/nftable-missioncontrol/issues/1) [#2](https://github.com/merfik/nftable-missioncontrol/issues/2) [#3](https://github.com/merfik/nftable-missioncontrol/issues/3) [#4](https://github.com/merfik/nftable-missioncontrol/issues/4) |
+| v0.9.0 | Named sets AST/storage/apply/rollback (+ #6 terminal hardening) | tracking [#9](https://github.com/merfik/nftable-missioncontrol/issues/9) · RFC [#5](https://github.com/merfik/nftable-missioncontrol/issues/5) · [#6](https://github.com/merfik/nftable-missioncontrol/issues/6) |
+| v0.9.5 | Threat-intel core: feeds, resolver, revisions, gated rollouts | tracking [#10](https://github.com/merfik/nftable-missioncontrol/issues/10) |
+| v0.10.0 | Feed Manager UI, hit-count telemetry, auto-rollback | tracking [#11](https://github.com/merfik/nftable-missioncontrol/issues/11) |
+| v1.0.0 | `.deb`, signed audit exports, upgrade path, chaos-tested HA, soak | tracking [#12](https://github.com/merfik/nftable-missioncontrol/issues/12) · [#7](https://github.com/merfik/nftable-missioncontrol/issues/7) |
