@@ -1,7 +1,7 @@
 # Roadmap to v1.0.0
 
-Status as of **v0.8.0** (2026-12-26). This roadmap tracks the milestones between
-v0.8.0 and the v1.0.0 GA release; every milestone has an explicit validation
+Status as of **v0.8.1** (2026-12-26). This roadmap tracks the milestones between
+v0.8.1 and the v1.0.0 GA release; every milestone has an explicit validation
 gate run against the [dc3lab-mc](https://github.com/merfik/dc3lab-mc) lab
 harness (tier3-dc unless noted). Tracking issues and detailed tasks live in the
 [issue tracker](https://github.com/merfik/nftable-missioncontrol/issues) and
@@ -22,9 +22,19 @@ Already shipped in v0.8.0 and **not** repeated below:
 - Opt-in, fence-gated automatic failover tooling (`deploy/auto-failover.sh`,
   `fence.sh`, `replication.sh`) — disabled by default
 
+Shipped in v0.8.1:
+
+- GitHub Actions CI (build, `ctest`, `bash -n`, `shellcheck`, JS syntax)
+- JSON integer serialization (plain digits, never exponential notation)
+- Adversarial cluster endpoint / fingerprint / proxy-allowlist tests
+- Prepared-statement binding crash fix (16 integer-ID call sites)
+- README screenshots
+
 ---
 
 ## v0.8.1 — Patch: CI gate and quick fixes
+
+**Status:** shipped 2026-12-26.
 
 **Goal:** put an automated gate in place before larger work, and clear the
 small known defects.
