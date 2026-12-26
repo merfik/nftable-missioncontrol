@@ -25,9 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   round-trip precision. (`shared/c/nftmc_json.c`)
 - Prepared-statement parameter binding: 16 call sites passed integer IDs
   with the string type code (`2`, `char **`), so `strlen()` read past stack
-  integers and crashed the API (e.g. chain/rule list and create, approval
-  lookups, alert rule writes, rollout target checks). They now bind as
-  `int` (`1`).
+  integers and crashed the API (e.g. firewall chain/rule lookups and lists,
+  audit log filtering, admin guards, approval decisions, rollout target
+  validation). They now bind as `int` (`1`).
 - ShellCheck findings in `deploy/` (SC2015, SC2029, SC2034, SC2318).
 
 ## [0.8.0] - 2026-12-26
