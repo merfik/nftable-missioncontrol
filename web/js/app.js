@@ -11,6 +11,7 @@ import { ApprovalsModule } from './modules/approvals.js';
 import { AlertsModule } from './modules/alerts.js';
 import { UsersModule } from './modules/users.js';
 import { AuditModule } from './modules/audit.js';
+import { FeedsModule } from './modules/feeds.js';
 import { api, getToken, setToken, getServer, setServer } from './lib/api.js';
 import { ui } from './lib/ui.js';
 
@@ -27,6 +28,7 @@ const modules = {
   alerts: new AlertsModule(api),
   users: new UsersModule(api),
   audit: new AuditModule(api),
+  feeds: new FeedsModule(api),
 };
 
 let currentModule = null;
@@ -43,9 +45,12 @@ function hideLogin() {
   document.getElementById('login-screen').classList.add('hidden');
 }
 
-function setUserLabel(name) {
+function setUserLabel(me) {
   const el = document.getElementById('user-name');
-  if (el) el.textContent = name || 'admin';
+  if (el) el.textContent = (me && me.username) || 'admin';
+  /* Feed configuration is admin-only; hide the tab for everyone else. */
+  const feedsTab = document.querySelector('.tab[data-tab="feeds"]');
+  if (feedsTab) feedsTab.classList.toggle('hidden', !me || me.role !== 'admin');
 }
 
 async function init() {
@@ -66,7 +71,7 @@ async function init() {
     try {
       const me = await api.auth.me();
       authenticated = true;
-      setUserLabel(me.username);
+      setUserLabel(me);
       hideLogin();
       await loadServerOptions();
       await switchModule(location.hash.slice(1) || 'firewall');
@@ -78,7 +83,7 @@ async function init() {
   try {
     const me = await api.auth.me();
     authenticated = true;
-    setUserLabel(me.username);
+    setUserLabel(me);
     hideLogin();
     await loadServerOptions();
     await switchModule(location.hash.slice(1) || 'firewall');
@@ -91,7 +96,7 @@ async function certLogin() {
   try {
     const me = await api.auth.me();
     authenticated = true;
-    setUserLabel(me.username);
+    setUserLabel(me);
     hideLogin();
     await loadServerOptions();
     await switchModule(location.hash.slice(1) || 'firewall');
@@ -116,7 +121,7 @@ function setupLogin() {
       /* Do not duplicate the token into a second storage key; the
          removeItem calls below purge the legacy copy on upgrade. */
       authenticated = true;
-      setUserLabel(res.username);
+      setUserLabel(res);
       document.getElementById('login-password').value = '';
       hideLogin();
       await loadServerOptions();
