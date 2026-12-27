@@ -8,6 +8,8 @@
 typedef struct {
     int status;
     char *content_type;
+    char *etag;          /* ETag response header, when present */
+    char *last_modified; /* Last-Modified response header, when present */
     char *body;
     size_t body_len;
 } nftmc_http_response_t;
@@ -19,6 +21,9 @@ typedef struct {
     int verify;
     const char *pin_sha256;
     int timeout_ms;
+    /* Optional response body cap in bytes (0 = unlimited). Callers fetching
+       untrusted content should set this to bound memory use. */
+    size_t max_response_len;
     /* Optional literal IP to connect to (pins a pre-validated address;
        TLS/SNI still use the URL host). See nftmc_resolve_public_host(). */
     const char *connect_ip;

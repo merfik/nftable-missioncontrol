@@ -353,6 +353,8 @@ static long parse_content_length(const char *headers, int *invalid) {
 void nftmc_http_response_free(nftmc_http_response_t *res) {
     if (!res) return;
     free(res->content_type);
+    free(res->etag);
+    free(res->last_modified);
     free(res->body);
     memset(res, 0, sizeof(*res));
 }
@@ -405,6 +407,7 @@ int nftmc_http_request(const char *url, const char *method,
         return -1;
     }
 
+    size_t max_response = 0;
     nftmc_tls_opts_t topts;
     memset(&topts, 0, sizeof(topts));
     /* Secure defaults: verification is on unless a caller explicitly opts
@@ -419,7 +422,9 @@ int nftmc_http_request(const char *url, const char *method,
         topts.pin_sha256 = opts->pin_sha256;
         topts.timeout_ms = opts->timeout_ms;
         topts.connect_ip = opts->connect_ip;
+        max_response = opts->max_response_len;
     }
+    if (max_response > HC_MAX_BODY) max_response = HC_MAX_BODY;
     if (topts.timeout_ms <= 0) topts.timeout_ms = 3000;
 
     nftmc_conn_t conn;
@@ -488,6 +493,16 @@ int nftmc_http_request(const char *url, const char *method,
         size_t clen = strcspn(ct, "\r\n");
         res->content_type = strndup(ct, clen);
     }
+    const char *etag = find_header(headers, "ETag");
+    if (etag) {
+        size_t elen = strcspn(etag, "\r\n");
+        res->etag = strndup(etag, elen);
+    }
+    const char *lm = find_header(headers, "Last-Modified");
+    if (lm) {
+        size_t lmlen = strcspn(lm, "\r\n");
+        res->last_modified = strndup(lm, lmlen);
+    }
 
     /* Reject ambiguous or unsupported framing instead of misreading it. */
     int cl_invalid = 0;
@@ -500,7 +515,15 @@ int nftmc_http_request(const char *url, const char *method,
         return -1;
     }
     size_t need = content_length >= 0 ? (size_t)content_length : 0;
+    if (max_response && ((content_length >= 0 && need > max_response) ||
+                         body_prefix > max_response)) {
+        set_err(err, errcap, "response body too large");
+        free(headers);
+        nftmc_conn_close(&conn);
+        return -1;
+    }
     size_t alloc = need ? need : (body_prefix ? body_prefix : 1);
+    if (max_response && alloc > max_response) alloc = max_response;
     char *out = malloc(alloc + 1);
     if (!out) {
         set_err(err, errcap, "out of memory");
@@ -530,6 +553,13 @@ int nftmc_http_request(const char *url, const char *method,
             alloc = need;
         }
         while (got < need) {
+            if (max_response && got >= max_response) {
+                set_err(err, errcap, "response body too large");
+                free(out);
+                free(headers);
+                nftmc_conn_close(&conn);
+                return -1;
+            }
             ssize_t r = nftmc_conn_read(&conn, out + got, need - got);
             if (r <= 0) {
                 set_err(err, errcap, "truncated HTTP response body");
@@ -543,9 +573,24 @@ int nftmc_http_request(const char *url, const char *method,
     } else {
         for (;;) {
             if (got + 4096 > alloc) {
+                size_t limit = max_response ? max_response : HC_MAX_BODY;
                 size_t next = alloc ? alloc * 2 : 4096;
-                if (next > HC_MAX_BODY) next = HC_MAX_BODY;
-                if (next <= alloc) break;
+                if (next > limit) next = limit;
+                if (next <= alloc) {
+                    if (max_response && got >= max_response) {
+                        /* Try one more byte to detect an over-cap body. */
+                        unsigned char probe;
+                        ssize_t pr = nftmc_conn_read(&conn, &probe, 1);
+                        if (pr > 0) {
+                            set_err(err, errcap, "response body too large");
+                            free(out);
+                            free(headers);
+                            nftmc_conn_close(&conn);
+                            return -1;
+                        }
+                    }
+                    break;
+                }
                 char *grown = realloc(out, next + 1);
                 if (!grown) {
                     set_err(err, errcap, "out of memory");
