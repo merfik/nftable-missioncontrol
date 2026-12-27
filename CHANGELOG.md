@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Threat-intel telemetry design spike (`docs/TELEMETRY.md`): nftables does
+  not support per-element hit counters (verified with nft 1.1.x); documents a
+  50k-element polling benchmark (~0.4-0.6 s per `nft -j list`, <1 MB), an
+  overhead budget for any future telemetry, and the recommendation to use
+  rule-level counters for aggregate set usage.
 - Feed Manager UI polish: enabled/disabled toggle with freshness
   (fresh/stale/never) and error badges, and per-revision element-count deltas
   in the revision history (`ui.createTable` now passes the row index).
