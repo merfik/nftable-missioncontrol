@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `deploy/replication.sh` VIP control: `vip_control()` silently returned 0
+  whenever `vip.sh` was not co-located with `replication.sh`. With a VIP
+  configured this let a promotion complete (database writable, API up) while
+  the VIP never moved, leaving clients pointed at the dead primary with no
+  warning — observed live when the HA gate's Scenario 1 promoted the standby
+  but the VIP stayed down. `vip_control()` now warns explicitly when a VIP is
+  configured but `vip.sh` is missing, the VIP config path is overridable via
+  `VIP_CONF`, and `deploy/AUTO-FAILOVER.md` installs `vip.sh` next to
+  `replication.sh`. Added a ctest-wired regression test
+  (`deploy/tests/test-vip-control.sh`) covering the warn/skip/invoke matrix.
 - `deploy/failover-probe.sh` gap metric: the maximum interruption was only
   updated on successful polls, so an outage still in progress when the probe
   ended (e.g. a slow failover) was never recorded — Scenario 1 reported
@@ -25,10 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`--max-gap`, new `down_at_end`/`trailing_outage_s` fields) and pass criteria.
 - `docs/CHAOS-SOAK-REPORT.md`: recorded the tier3-dc Scenario 1 run. The fenced
   auto-failover mechanism works (power-cut primary → verified fence → standby
-  promotion → VIP/API healthy, no split-brain, 0 re-logins), but the measured
-  interruption (~2–3 min) violates the ≤ 10 s RTO SLO; the probe gap metric is
-  buggy and scenarios 2–4 + soak were not run. The v1.0.0 HA gate is therefore
-  recorded as FAIL on RTO and remains open pending an SLO decision.
+  promotion → VIP/API healthy, no split-brain, 0 re-logins). The initially
+  measured interruption (~2–3 min) exceeded the original ≤ 10 s RTO target,
+  which has since been revised to ≤ 300 s (above), and the probe gap metric
+  found during the run has been fixed. Scenarios 2–4 + soak are still pending,
+  so the v1.0.0 HA gate is recorded as PARTIAL and remains open.
 
 ## [1.0.0] - 2026-12-27
 

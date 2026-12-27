@@ -27,3 +27,8 @@ add_subdirectory(services/nftmc-api)
 if(WITH_EE)
     add_subdirectory(ee)
 endif()
+
+# Shell regression tests for the deploy tooling (run under ctest alongside the
+# C unit tests; no root or network required).
+add_test(NAME deploy-vip-control
+         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/deploy/tests/test-vip-control.sh")
