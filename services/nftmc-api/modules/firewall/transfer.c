@@ -40,8 +40,9 @@ int transfer_validate_document(json_value_t *doc, char *err, size_t errcap) {
         return -1;
     }
     json_value_t *version = json_object_get(doc, "version");
-    if (!version || version->type != JSON_NUMBER || (int)version->data.number != 1) {
-        snprintf(err, errcap, "unsupported or missing version (expected 1)");
+    if (!version || version->type != JSON_NUMBER ||
+        (version->data.number != 1 && version->data.number != 2)) {
+        snprintf(err, errcap, "unsupported or missing version (expected 1 or 2)");
         return -1;
     }
     json_value_t *tables = json_object_get(doc, "tables");
@@ -280,7 +281,7 @@ int transfer_export_tenant(db_pool_t *pool, int tenant_id, json_value_t **doc_ou
     db_stmt_close(stmt);
 
     json_value_t *doc = json_object();
-    json_object_set(doc, "version", json_number(1));
+    json_object_set(doc, "version", json_number(2));
     json_object_set(doc, "tenant_id", json_number(tenant_id));
     json_value_t *tables = json_array();
     for (size_t i = 0; i < rows->data.array.count; i++) {

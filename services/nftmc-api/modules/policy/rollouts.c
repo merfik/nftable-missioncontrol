@@ -623,6 +623,12 @@ static int handle_rollouts_preview(http_request_t *req, http_response_t *res, vo
         json_object_set(diff, "rules_added", json_number(results[i].diff.rules_added));
         json_object_set(diff, "rules_removed", json_number(results[i].diff.rules_removed));
         json_object_set(diff, "rules_changed", json_number(results[i].diff.rules_changed));
+        json_object_set(diff, "sets_added", json_number(results[i].diff.sets_added));
+        json_object_set(diff, "sets_removed", json_number(results[i].diff.sets_removed));
+        json_object_set(diff, "sets_changed", json_number(results[i].diff.sets_changed));
+        json_object_set(diff, "set_elements_added", json_number(results[i].diff.set_elements_added));
+        json_object_set(diff, "set_elements_removed", json_number(results[i].diff.set_elements_removed));
+        json_object_set(diff, "set_elements_changed", json_number(results[i].diff.set_elements_changed));
         json_object_set(obj, "diff", diff);
         json_array_push(targets, obj);
         summary.tables_added += results[i].diff.tables_added;
@@ -632,6 +638,12 @@ static int handle_rollouts_preview(http_request_t *req, http_response_t *res, vo
         summary.rules_added += results[i].diff.rules_added;
         summary.rules_removed += results[i].diff.rules_removed;
         summary.rules_changed += results[i].diff.rules_changed;
+        summary.sets_added += results[i].diff.sets_added;
+        summary.sets_removed += results[i].diff.sets_removed;
+        summary.sets_changed += results[i].diff.sets_changed;
+        summary.set_elements_added += results[i].diff.set_elements_added;
+        summary.set_elements_removed += results[i].diff.set_elements_removed;
+        summary.set_elements_changed += results[i].diff.set_elements_changed;
     }
 
     json_value_t *out = json_object();
@@ -648,6 +660,12 @@ static int handle_rollouts_preview(http_request_t *req, http_response_t *res, vo
     json_object_set(sum, "rules_added", json_number(summary.rules_added));
     json_object_set(sum, "rules_removed", json_number(summary.rules_removed));
     json_object_set(sum, "rules_changed", json_number(summary.rules_changed));
+    json_object_set(sum, "sets_added", json_number(summary.sets_added));
+    json_object_set(sum, "sets_removed", json_number(summary.sets_removed));
+    json_object_set(sum, "sets_changed", json_number(summary.sets_changed));
+    json_object_set(sum, "set_elements_added", json_number(summary.set_elements_added));
+    json_object_set(sum, "set_elements_removed", json_number(summary.set_elements_removed));
+    json_object_set(sum, "set_elements_changed", json_number(summary.set_elements_changed));
     json_object_set(out, "summary", sum);
 
     free(server_ids);

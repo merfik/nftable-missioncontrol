@@ -92,8 +92,8 @@ int nft_set_diff_script(const char *family, const char *table, const char *name,
                         char **script_out, nft_elem_diff_t *out);
 
 /*
- * Compare named sets in two firewall export documents (version 1, as produced
- * by transfer_export_tenant()). NULL or missing tables are treated as an
+ * Compare named sets in two firewall export documents (version 1 or 2, as
+ * produced by transfer_export_tenant()). NULL or missing tables are treated as an
  * empty configuration. *out_diffs receives a new JSON array with one entry
  * per added, removed or changed set:
  *   {"family":"inet","table":"filter","set":"blocked4",

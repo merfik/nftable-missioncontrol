@@ -136,13 +136,14 @@ Example:
 | GET | `/export` | — (`?format=nft` returns the nft script instead of JSON) |
 | POST | `/import` | export document, optionally `{"replace": true}` |
 
-The JSON export contains
-`{version, tenant_id, tables:[{family,name,sets:[{name,type,flags,timeout,revision,elements:[{value,timeout}]}],chains:[{name,type,hook,priority,policy,rules:[{index,expr,expr_raw,comment}]}]}]}`.
+The JSON export is a version 2 document containing
+`{version:2, tenant_id, tables:[{family,name,sets:[{name,type,flags,timeout,revision,elements:[{value,timeout}]}],chains:[{name,type,hook,priority,policy,rules:[{index,expr,expr_raw,comment}]}]}]}`.
 Import validates the whole document first (names, families, set types/flags/
 elements, chain attributes, every rule must render), then applies it in a
 single DB transaction; `replace: true` deletes the tenant's tables first.
-Imported sets upsert by name, store a new immutable revision snapshot in
-`nft_set_revisions`, and record `created_by`. Response:
+Versions 1 (pre-named-sets) and 2 are accepted. Imported sets upsert by name,
+store a new immutable revision snapshot in `nft_set_revisions`, and record
+`created_by`. Response:
 `{"success":true,"replaced":bool,"tables":N,"chains":N,"rules":N,"sets":N}`.
 
 ### Apply / backup / restore / rollback
@@ -176,8 +177,10 @@ snapshot is imported (replacing tenant config), validated with `nft -c -f` and
 applied atomically; if validation or apply fails the previous database state
 is restored and the call returns `400`/`500` with `restored_db`. On success a
 new history snapshot records the rollback. Rollback is gateable via the
-`firewall.rollback` approval action. Backup/restore paths must be under
-`/var/lib/nftmc/`.
+`firewall.rollback` approval action. `/backup` writes the rendered nft script
+(including named set blocks and elements) and `/restore` validates/applies
+that full script, so sets survive backup/restore. Backup/restore paths must be
+under `/var/lib/nftmc/`.
 
 ## Users (admin only)
 
@@ -316,8 +319,10 @@ are available to any authenticated user. All objects are tenant-scoped.
 `kind` is `firewall_baseline` (import the payload document, then apply) or
 `firewall_apply` (apply the node's current database ruleset; payload
 `{"apply":true}`). For `firewall_baseline` the payload is the document returned
-by `GET /firewall/export`, plus optional booleans: `replace` (default false)
-and `apply` (default true). Versions are immutable and checksummed.
+by `GET /firewall/export` (version 2, including named set definitions and
+elements; version 1 documents are still accepted), plus optional booleans:
+`replace` (default false) and `apply` (default true). Versions are immutable
+and checksummed; payloads larger than 64 KiB are fully supported.
 
 ### Rollouts
 
@@ -336,7 +341,13 @@ Rollout states: `pending`, `canary_running`, `canary_ok`, `rolling`, `paused`,
 `failed`, `completed`, `aborted`, `rolled_back`. Target states: `pending`,
 `running`, `applied`, `failed`, `skipped`, `rolled_back`, `rollback_failed`.
 Each target apply snapshots the node's export first, then calls the node's
-`firewall/import` and (unless disabled) `firewall/apply`.
+`firewall/import` and (unless disabled) `firewall/apply`. Node exports include
+named sets and elements, so rollout apply pushes set definitions/elements and
+rollback restores the saved pre-rollout sets. Preview diffs report
+`tables_*`, `chains_*`, `rules_*`, `sets_added`/`sets_removed`/`sets_changed`
+and `set_elements_added`/`set_elements_removed`/`set_elements_changed` per
+target and in `summary` (same shape as `POST /firewall/apply` set diffs).
+Set comparisons normalize flag order and element ordering before diffing.
 
 ## Scoped roles and approvals
 
