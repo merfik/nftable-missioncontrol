@@ -134,33 +134,79 @@ GRANT ALL PRIVILEGES ON nftmc.* TO 'nftmc'@'localhost';
 FLUSH PRIVILEGES;
 SQL
 
+# ---------- migration runner (version-gated) ----------
+# schema_migrations records which migrations have been applied, so upgrades
+# run each migration exactly once and re-running install.sh is a safe no-op.
+mariadb -u root nftmc <<'SQL'
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  id INT PRIMARY KEY AUTO_INCREMENT,
+  name VARCHAR(128) NOT NULL UNIQUE,
+  applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+SQL
+
+# Pre-upgrade safety net: if this database already holds tables, take a
+# compressed dump before touching the schema. Keeps the 5 most recent.
+TABLE_COUNT=$(mariadb -u root -N -B -e \
+    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='nftmc'")
+if [[ "${TABLE_COUNT:-0}" -gt 0 ]]; then
+    BACKUP_DIR=/var/lib/nftmc/backups
+    install -d -m 0750 -o nftmc -g nftmc "$BACKUP_DIR" 2>/dev/null || \
+        install -d -m 0750 "$BACKUP_DIR"
+    STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+    BACKUP_FILE="$BACKUP_DIR/pre-upgrade-$STAMP.sql.gz"
+    log_info "Existing database detected; backing up to $BACKUP_FILE"
+    if mariadb-dump -u root nftmc 2>/dev/null | gzip > "$BACKUP_FILE"; then
+        chown nftmc:nftmc "$BACKUP_FILE" 2>/dev/null || true
+        chmod 0640 "$BACKUP_FILE"
+        # Prune to the 5 most recent pre-upgrade backups.
+        find "$BACKUP_DIR" -maxdepth 1 -name 'pre-upgrade-*.sql.gz' \
+            -printf '%T@ %p\n' 2>/dev/null | sort -rn | tail -n +6 | \
+            cut -d' ' -f2- | xargs -r rm -f
+    else
+        log_warn "Pre-upgrade backup failed; continuing (schema is unchanged on no-op runs)"
+        rm -f "$BACKUP_FILE"
+    fi
+fi
+
 log_info "Applying database schema..."
 mariadb -u root nftmc < "$SCRIPT_DIR/schema.sql"
-# Idempotent migrations for existing databases (no-op on fresh installs).
-# Migrations are written to be idempotent, so any failure is a real schema
-# problem: fail fast instead of running the API against a partial schema.
+
+# Version-gated migrations: apply each pending migration in order and record
+# it. Migrations are also written to be individually idempotent, but the
+# schema_migrations gate is what makes upgrades deterministic and re-runnable.
 MIG_LOG=$(mktemp)
-for migration in \
-    migrate_v2_rules_columns.sql \
-    migrate_v2_client_certs.sql \
-    migrate_v3_audit_ip.sql \
-    migrate_v4_sessions.sql \
-    migrate_v5_totp.sql \
-    migrate_v6_cluster.sql \
-    migrate_v7_groups_policies.sql \
-    migrate_v8_rbac_approvals.sql \
-    migrate_v9_alerts.sql \
-    migrate_v10_approval_votes.sql \
-    migrate_v11_named_sets.sql \
-    migrate_v12_threat_feeds.sql \
-    migrate_v13_rollout_auto_rollback.sql \
-    migrate_v14_audit_hash_chain.sql; do
+MIGRATIONS=(
+    migrate_v2_rules_columns.sql
+    migrate_v2_client_certs.sql
+    migrate_v3_audit_ip.sql
+    migrate_v4_sessions.sql
+    migrate_v5_totp.sql
+    migrate_v6_cluster.sql
+    migrate_v7_groups_policies.sql
+    migrate_v8_rbac_approvals.sql
+    migrate_v9_alerts.sql
+    migrate_v10_approval_votes.sql
+    migrate_v11_named_sets.sql
+    migrate_v12_threat_feeds.sql
+    migrate_v13_rollout_auto_rollback.sql
+    migrate_v14_audit_hash_chain.sql
+)
+for migration in "${MIGRATIONS[@]}"; do
+    APPLIED=$(mariadb -u root nftmc -N -B -e \
+        "SELECT COUNT(*) FROM schema_migrations WHERE name='$migration'")
+    if [[ "${APPLIED:-1}" -ne 0 ]]; then
+        continue
+    fi
+    log_info "Applying migration $migration"
     if ! mariadb -u root nftmc < "$SCRIPT_DIR/$migration" 2>"$MIG_LOG"; then
         log_error "Migration $migration failed:"
         cat "$MIG_LOG" >&2 || true
         rm -f "$MIG_LOG"
         die "Aborting install: fix the database schema (see above) and re-run"
     fi
+    mariadb -u root nftmc -e \
+        "INSERT INTO schema_migrations (name) VALUES ('$migration')"
 done
 rm -f "$MIG_LOG"
 
