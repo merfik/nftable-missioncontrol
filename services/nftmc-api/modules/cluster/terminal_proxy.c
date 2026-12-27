@@ -38,16 +38,15 @@ static int parse_id(const char *s, int *out) {
     return 0;
 }
 
-static void relay_close(nftmc_conn_t *node, int fd, const char *reason) {
+static void relay_close(nftmc_conn_t *node, int fd, int code) {
     if (node && node->fd >= 0) {
-        (void)ws_send_client_io(node, WS_OPCODE_CLOSE, NULL, 0);
+        (void)ws_send_client_close(node, code, NULL, 0);
         nftmc_conn_close(node);
     }
     if (fd >= 0) {
-        ws_send(fd, WS_OPCODE_CLOSE, NULL, 0);
+        ws_send_close(fd, code, NULL, 0);
         close(fd);
     }
-    (void)reason;
 }
 
 void cluster_terminal_ws(int fd, http_request_t *req, void *ud) {
@@ -55,7 +54,7 @@ void cluster_terminal_ws(int fd, http_request_t *req, void *ud) {
     int id;
     if (!req || parse_id(req->route_params[0], &id) != 0) {
         ws_send(fd, WS_OPCODE_TEXT, "invalid server\n", 15);
-        relay_close(NULL, fd, "invalid server");
+        relay_close(NULL, fd, 1008);
         return;
     }
     int tid = get_tenant_id(req);
@@ -64,12 +63,12 @@ void cluster_terminal_ws(int fd, http_request_t *req, void *ud) {
     cluster_server_t s;
     if (cluster_get_server(pool, tid, id, &s) != 0) {
         ws_send(fd, WS_OPCODE_TEXT, "server not found\n", 17);
-        relay_close(NULL, fd, "server not found");
+        relay_close(NULL, fd, 1008);
         return;
     }
     if (!terminal_try_acquire(user_id)) {
         ws_send(fd, WS_OPCODE_TEXT, "terminal limit reached\n", 23);
-        relay_close(NULL, fd, "terminal limit");
+        relay_close(NULL, fd, 1011);
         return;
     }
 
@@ -85,7 +84,7 @@ void cluster_terminal_ws(int fd, http_request_t *req, void *ud) {
     if (nftmc_url_parse(s.endpoint, host, sizeof(host), &port, &tls, path, sizeof(path),
                         err, sizeof(err)) != 0 || !tls) {
         ws_send(fd, WS_OPCODE_TEXT, "invalid node endpoint\n", 22);
-        relay_close(NULL, fd, "invalid endpoint");
+        relay_close(NULL, fd, 1011);
         terminal_release(user_id);
         return;
     }
@@ -95,7 +94,7 @@ void cluster_terminal_ws(int fd, http_request_t *req, void *ud) {
     int begin = cluster_request_begin(s.id);
     if (begin != 0) {
         ws_send(fd, WS_OPCODE_TEXT, "node unavailable\n", 17);
-        relay_close(NULL, fd, "node unavailable");
+        relay_close(NULL, fd, 1011);
         terminal_release(user_id);
         return;
     }
@@ -110,7 +109,7 @@ void cluster_terminal_ws(int fd, http_request_t *req, void *ud) {
         }, err, sizeof(err)) != 0) {
         cluster_request_end(s.id, 0);
         ws_send(fd, WS_OPCODE_TEXT, "node unreachable\n", 17);
-        relay_close(NULL, fd, "node unreachable");
+        relay_close(NULL, fd, 1011);
         terminal_release(user_id);
         return;
     }
@@ -130,7 +129,7 @@ void cluster_terminal_ws(int fd, http_request_t *req, void *ud) {
         char msg[256];
         snprintf(msg, sizeof(msg), "node terminal rejected: %s\n", err);
         ws_send(fd, WS_OPCODE_TEXT, msg, strlen(msg));
-        relay_close(&node, fd, "node rejected");
+        relay_close(&node, fd, 1011);
         terminal_release(user_id);
         return;
     }
@@ -142,6 +141,7 @@ void cluster_terminal_ws(int fd, http_request_t *req, void *ud) {
     time_t last_activity = time(NULL);
     unsigned long long bytes_in = 0, bytes_out = 0;
     const char *close_reason = "client closed";
+    int end_code = 1000;
     int node_fd = nftmc_conn_fd(&node);
     int client_open = 1;
     int node_open = 1;
@@ -180,45 +180,57 @@ void cluster_terminal_ws(int fd, http_request_t *req, void *ud) {
 
         if (client_ready) {
             int op = 0;
-            char msg[16385];
+            char *msg = NULL;
             size_t mlen = 0;
-            if (ws_recv(fd, &op, msg, sizeof(msg), &mlen) != 0) {
-                close_reason = "client closed";
+            int rrc = ws_recv_message(fd, &op, &msg, &mlen);
+            if (rrc != 0) {
+                close_reason = (rrc == -2) ? "client protocol error" : "client closed";
+                if (rrc == -2) end_code = 1002;
                 break;
             }
             last_activity = time(NULL);
+            int stop = 0;
             if (op == WS_OPCODE_CLOSE) {
+                ws_parse_close_code(msg, mlen, &end_code);
                 client_open = 0;
-                break;
-            }
-            if (ws_send_client_io(&node, op, msg, mlen) != 0) {
+                stop = 1;
+            } else if (ws_send_message_io(&node, 1, op, msg, mlen) != 0) {
                 close_reason = "node closed";
-                break;
+                stop = 1;
+            } else {
+                bytes_in += (unsigned long long)mlen;
             }
-            bytes_in += (unsigned long long)mlen;
+            free(msg);
+            if (stop) break;
         }
 
         /* Recompute: the client branch may have closed the connection. */
         if (!client_open) break;
         if (node_ready) {
             int op = 0;
-            char msg[16385];
+            char *msg = NULL;
             size_t mlen = 0;
-            if (ws_recv_server_io(&node, &op, msg, sizeof(msg), &mlen) != 0) {
-                close_reason = "node closed";
-                node_open = 0;
+            int rrc = ws_recv_message_io(&node, 0, &op, &msg, &mlen);
+            if (rrc != 0) {
+                close_reason = (rrc == -2) ? "node protocol error" : "node closed";
+                if (rrc == -2) { end_code = 1002; node_open = 0; }
+                free(msg);
                 break;
             }
             last_activity = time(NULL);
+            int stop = 0;
             if (op == WS_OPCODE_CLOSE) {
+                ws_parse_close_code(msg, mlen, &end_code);
                 node_open = 0;
-                break;
-            }
-            if (ws_send(fd, op, msg, mlen) != 0) {
+                stop = 1;
+            } else if (ws_send_message(fd, op, msg, mlen) != 0) {
                 close_reason = "client closed";
-                break;
+                stop = 1;
+            } else {
+                bytes_out += (unsigned long long)mlen;
             }
-            bytes_out += (unsigned long long)mlen;
+            free(msg);
+            if (stop) break;
         }
     }
 
@@ -226,6 +238,6 @@ void cluster_terminal_ws(int fd, http_request_t *req, void *ud) {
                            strcmp(close_reason, "poll error") == 0 ? "error" : "closed",
                            close_reason);
     terminal_session_unregister_remote(track_slot);
-    relay_close(&node, fd, close_reason);
+    relay_close(&node, fd, end_code);
     terminal_release(user_id);
 }

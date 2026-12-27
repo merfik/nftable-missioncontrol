@@ -69,17 +69,18 @@ static int random_bytes(unsigned char *buf, size_t len) {
     return (off == len) ? 0 : -1;
 }
 
-static long encode_frame(int opcode, const void *payload, size_t len,
-                         int masked, unsigned char *out, size_t cap) {
+static long encode_frame_ex(int opcode, const void *payload, size_t len,
+                            int masked, int fin, unsigned char *out, size_t cap) {
     if (!out) return -1;
     int is_control = (opcode & 0x8) != 0;
     if (is_control && len > 125) return -1;
+    if (is_control && !fin) return -1;
     size_t hdr = 2;
     if (len > 125 && len <= 65535) hdr += 2;
     else if (len > 65535) hdr += 8;
     size_t mask_len = masked ? 4 : 0;
     if (cap < hdr + mask_len + len) return -1;
-    out[0] = (unsigned char)(0x80 | (opcode & 0x0F));
+    out[0] = (unsigned char)((fin ? 0x80 : 0) | (opcode & 0x0F));
     if (len <= 125) {
         out[1] = (unsigned char)(len | (masked ? 0x80 : 0));
     } else if (len <= 65535) {
@@ -101,6 +102,11 @@ static long encode_frame(int opcode, const void *payload, size_t len,
         memcpy(out + hdr, payload, len);
     }
     return (long)(hdr + mask_len + len);
+}
+
+static long encode_frame(int opcode, const void *payload, size_t len,
+                         int masked, unsigned char *out, size_t cap) {
+    return encode_frame_ex(opcode, payload, len, masked, 1, out, cap);
 }
 
 long ws_encode_frame(int opcode, const void *payload, size_t len,
@@ -205,11 +211,51 @@ static int write_all_fd(int fd, const void *data, size_t len) {
 }
 
 int ws_send(int fd, int opcode, const void *payload, size_t len) {
-    unsigned char frame[16 + 16384];
+    unsigned char frame[16 + WS_FRAME_MAX];
     if (len > sizeof(frame) - 16) return -1;
     long n = ws_encode_frame(opcode, payload, len, frame, sizeof(frame));
     if (n < 0) return -1;
     return write_all_fd(fd, frame, (size_t)n);
+}
+
+int ws_send_message(int fd, int opcode, const void *payload, size_t len) {
+    if ((opcode & 0x8) != 0 || len <= WS_FRAME_MAX)
+        return ws_send(fd, opcode, payload, len);
+    const unsigned char *p = payload;
+    size_t off = 0;
+    while (off < len) {
+        size_t n = len - off > WS_FRAME_MAX ? WS_FRAME_MAX : len - off;
+        int fin = (off + n >= len);
+        /* First fragment carries the data opcode; the rest are continuations. */
+        int op = (off == 0) ? opcode : WS_OPCODE_CONT;
+        unsigned char frame[16 + WS_FRAME_MAX];
+        long enc = encode_frame_ex(op, p + off, n, 0, fin, frame, sizeof(frame));
+        if (enc < 0) return -1;
+        if (write_all_fd(fd, frame, (size_t)enc) != 0) return -1;
+        off += n;
+    }
+    return 0;
+}
+
+int ws_send_message_io(nftmc_conn_t *conn, int masked, int opcode,
+                       const void *payload, size_t len) {
+    if ((opcode & 0x8) != 0 || len <= WS_FRAME_MAX) {
+        return masked ? ws_send_client_io(conn, opcode, payload, len)
+                      : ws_send_io(conn, opcode, payload, len);
+    }
+    const unsigned char *p = payload;
+    size_t off = 0;
+    while (off < len) {
+        size_t n = len - off > WS_FRAME_MAX ? WS_FRAME_MAX : len - off;
+        int fin = (off + n >= len);
+        int op = (off == 0) ? opcode : WS_OPCODE_CONT;
+        unsigned char frame[16 + WS_FRAME_MAX];
+        long enc = encode_frame_ex(op, p + off, n, masked, fin, frame, sizeof(frame));
+        if (enc < 0) return -1;
+        if (nftmc_conn_write_all(conn, frame, (size_t)enc) != 0) return -1;
+        off += n;
+    }
+    return 0;
 }
 
 static int read_full(int fd, void *buf, size_t len) {
@@ -265,6 +311,185 @@ int ws_recv(int fd, int *opcode, char *payload, size_t cap, size_t *payload_len)
 
     if (opcode) *opcode = header[0] & 0x0F;
     if (payload_len) *payload_len = (size_t)plen;
+    return 0;
+}
+
+/* ---------- message reassembly and close frames ---------- */
+
+typedef int (*ws_read_fn)(void *ctx, void *buf, size_t len);
+
+static int ws_read_fd_wrap(void *ctx, void *buf, size_t len) {
+    return read_full((int)(intptr_t)ctx, buf, len);
+}
+
+static int ws_read_conn_wrap(void *ctx, void *buf, size_t len) {
+    nftmc_conn_t *conn = ctx;
+    unsigned char *p = buf;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = nftmc_conn_read(conn, p + off, len - off);
+        if (n <= 0) return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+/*
+ * Reassemble one WebSocket message. Data frames may be fragmented; control
+ * frames are single-frame only (RFC 6455 §5.5) and returned immediately. The
+ * accumulated payload is heap-allocated so callers can accept pastes larger
+ * than the 16 KiB single-frame limit without a large stack buffer.
+ */
+static int ws_recv_message_impl(ws_read_fn rf, void *ctx, int require_mask,
+                                int *opcode, char **payload_out,
+                                size_t *payload_len) {
+    if (!rf || !payload_out) return -1;
+    *payload_out = NULL;
+    if (payload_len) *payload_len = 0;
+    if (opcode) *opcode = 0;
+
+    char *buf = NULL;
+    size_t cap = 0, len = 0;
+    int msg_opcode = 0, in_frag = 0, frags = 0;
+    int rc = -1;
+
+    for (;;) {
+        unsigned char hdr[2];
+        if (rf(ctx, hdr, 2) != 0) goto done;
+        int fin = (hdr[0] & 0x80) != 0;
+        int op = hdr[0] & 0x0F;
+        int masked = (hdr[1] & 0x80) != 0;
+        if (require_mask && !masked) { rc = -2; goto done; }
+        if (!require_mask && masked) { rc = -2; goto done; }
+
+        uint64_t raw7 = hdr[1] & 0x7F;
+        uint64_t plen = raw7;
+        size_t extra = 0;
+        if (plen == 126) extra = 2;
+        else if (plen == 127) extra = 8;
+        unsigned char header[10];
+        memcpy(header, hdr, 2);
+        if (extra && rf(ctx, header + 2, extra) != 0) goto done;
+        if (plen == 126) plen = ((uint64_t)header[2] << 8) | header[3];
+        else if (plen == 127) {
+            plen = 0;
+            for (int i = 0; i < 8; i++) plen = (plen << 8) | header[2 + i];
+        }
+        if (ws_header_valid(hdr[0], raw7, plen) != 0) { rc = -2; goto done; }
+
+        int is_control = (op & 0x8) != 0;
+        if (is_control) {
+            if (in_frag) { rc = -2; goto done; } /* control between fragments */
+            msg_opcode = op;
+        } else if (op == 0) {
+            if (!in_frag) { rc = -2; goto done; } /* continuation without a start */
+            if (++frags > WS_MSG_MAX_FRAGMENTS) { rc = -2; goto done; }
+            if (fin) in_frag = 0; /* final continuation completes the message */
+        } else {
+            if (in_frag) { rc = -2; goto done; } /* new data frame mid-fragment */
+            msg_opcode = op;
+            if (!fin) {
+                in_frag = 1;
+                frags = 1;
+            }
+        }
+
+        if (plen > (uint64_t)(WS_MSG_MAX - len)) { rc = -2; goto done; }
+        size_t need = len + (size_t)plen;
+        if (need + 1 > cap) {
+            size_t ncap = cap ? cap : 256;
+            while (ncap < need + 1) {
+                if (ncap > WS_MSG_MAX) { ncap = WS_MSG_MAX + 1; break; }
+                ncap *= 2;
+            }
+            if (ncap > WS_MSG_MAX + 1) { rc = -2; goto done; }
+            char *nbuf = realloc(buf, ncap);
+            if (!nbuf) goto done;
+            buf = nbuf;
+            cap = ncap;
+        }
+        unsigned char mask[4] = {0, 0, 0, 0};
+        if (masked && rf(ctx, mask, 4) != 0) goto done;
+        if (plen && rf(ctx, buf + len, (size_t)plen) != 0) goto done;
+        if (masked) {
+            for (uint64_t i = 0; i < plen; i++)
+                buf[len + i] = (char)((unsigned char)buf[len + i] ^ mask[i % 4]);
+        }
+        len = need;
+
+        if (is_control) {
+            buf[len] = '\0';
+            *payload_out = buf;
+            buf = NULL;
+            if (opcode) *opcode = msg_opcode;
+            if (payload_len) *payload_len = len;
+            rc = 0;
+            goto done;
+        }
+        if (!in_frag) { /* complete single-frame data message */
+            buf[len] = '\0';
+            *payload_out = buf;
+            buf = NULL;
+            if (opcode) *opcode = msg_opcode;
+            if (payload_len) *payload_len = len;
+            rc = 0;
+            goto done;
+        }
+    }
+
+done:
+    free(buf);
+    return rc;
+}
+
+int ws_recv_message(int fd, int *opcode, char **payload, size_t *payload_len) {
+    return ws_recv_message_impl(ws_read_fd_wrap, (void *)(intptr_t)fd, 1,
+                                opcode, payload, payload_len);
+}
+
+int ws_recv_message_io(nftmc_conn_t *conn, int require_mask, int *opcode,
+                       char **payload, size_t *payload_len) {
+    return ws_recv_message_impl(ws_read_conn_wrap, conn, require_mask,
+                                opcode, payload, payload_len);
+}
+
+static long encode_close_frame(int code, const void *reason, size_t reason_len,
+                               int masked, unsigned char *out, size_t cap) {
+    unsigned char body[127];
+    size_t blen = 0;
+    if (code != 0) {
+        if (reason_len > sizeof(body) - 2) reason_len = sizeof(body) - 2;
+        body[0] = (unsigned char)((code >> 8) & 0xFF);
+        body[1] = (unsigned char)(code & 0xFF);
+        if (reason && reason_len) memcpy(body + 2, reason, reason_len);
+        blen = 2 + reason_len;
+    }
+    return encode_frame(WS_OPCODE_CLOSE, blen ? body : NULL, blen, masked, out, cap);
+}
+
+int ws_send_close(int fd, int code, const void *reason, size_t reason_len) {
+    unsigned char frame[16 + 125];
+    long n = encode_close_frame(code, reason, reason_len, 0, frame, sizeof(frame));
+    if (n < 0) return -1;
+    return write_all_fd(fd, frame, (size_t)n);
+}
+
+int ws_send_client_close(nftmc_conn_t *conn, int code, const void *reason,
+                         size_t reason_len) {
+    unsigned char frame[16 + 125];
+    long n = encode_close_frame(code, reason, reason_len, 1, frame, sizeof(frame));
+    if (n < 0) return -1;
+    return nftmc_conn_write_all(conn, frame, (size_t)n);
+}
+
+int ws_parse_close_code(const char *payload, size_t len, int *code) {
+    if (!payload || len == 1 || len > 125) return -1;
+    if (len < 2) {
+        if (code) *code = 1000;
+        return 0;
+    }
+    int c = ((unsigned char)payload[0] << 8) | (unsigned char)payload[1];
+    if (code) *code = c;
     return 0;
 }
 

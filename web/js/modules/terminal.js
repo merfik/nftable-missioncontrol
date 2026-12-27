@@ -159,6 +159,8 @@ export class TerminalModule {
     this.ws = null;
     this.decoder = null;
     this.resizeHandler = null;
+    this.resizeObserver = null;
+    this.resizeDebounce = null;
     this.reconnectTimer = null;
     this.reconnectAttempt = 0;
     this.closed = false;
@@ -180,7 +182,7 @@ export class TerminalModule {
         </div>
         <div class="card-body">
           <pre id="terminal" class="terminal" tabindex="0" aria-label="terminal"></pre>
-          <div class="term-hint">Shell runs as the unprivileged <code>nftmc</code> user. Click the terminal and type. Paste is supported.</div>
+          <div class="term-hint">Shell runs as the unprivileged <code>nftmc</code> user. Click the terminal and type. Paste uses bracketed paste (safe multi-line input).</div>
         </div>
       </div>
     `;
@@ -228,6 +230,9 @@ export class TerminalModule {
       this.setStatus('connected', 'success');
       this.el.focus();
       this.sendResize();
+      /* Enable bracketed paste so multi-line pastes are delivered as one
+         literal block to readline instead of executing line by line. */
+      this.send({ type: 'input', data: '\x1b[?2004h' });
     };
     ws.onmessage = ev => {
       if (typeof ev.data === 'string') this.view.feed(ev.data);
@@ -249,8 +254,22 @@ export class TerminalModule {
     this.ws = ws;
 
     if (this.resizeHandler) window.removeEventListener('resize', this.resizeHandler);
-    this.resizeHandler = () => this.sendResize();
+    if (this.resizeObserver) { this.resizeObserver.disconnect(); this.resizeObserver = null; }
+    this.resizeHandler = () => this.scheduleResize();
     window.addEventListener('resize', this.resizeHandler);
+    /* Container size can change without a window resize (tabs, sidebars). */
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.scheduleResize());
+      this.resizeObserver.observe(this.el);
+    }
+  }
+
+  scheduleResize() {
+    if (this.resizeDebounce) clearTimeout(this.resizeDebounce);
+    this.resizeDebounce = setTimeout(() => {
+      this.resizeDebounce = null;
+      this.sendResize();
+    }, 100);
   }
 
   scheduleReconnect() {
@@ -279,7 +298,8 @@ export class TerminalModule {
     const text = e.clipboardData ? e.clipboardData.getData('text') : '';
     if (!text) return;
     e.preventDefault();
-    this.send({ type: 'input', data: text });
+    /* Bracketed paste markers (enabled on open) keep multi-line pastes safe. */
+    this.send({ type: 'input', data: `\x1b[200~${text}\x1b[201~` });
   }
 
   onKey(e) {
@@ -312,8 +332,10 @@ export class TerminalModule {
   destroy() {
     this.closed = true;
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+    if (this.resizeDebounce) { clearTimeout(this.resizeDebounce); this.resizeDebounce = null; }
     if (this.ws) { try { this.ws.close(1000); } catch { /* ignore */ } this.ws = null; }
     if (this.resizeHandler) window.removeEventListener('resize', this.resizeHandler);
     this.resizeHandler = null;
+    if (this.resizeObserver) { this.resizeObserver.disconnect(); this.resizeObserver = null; }
   }
 }
