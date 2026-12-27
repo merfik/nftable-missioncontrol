@@ -50,6 +50,37 @@ int main(void) {
     expect_invalid("{\"version\":1,\"tables\":{}}");
     expect_invalid("{\"version\":1,\"tables\":[1]}");
 
+    /* named sets in export/import documents */
+    expect_valid("{\"version\":1,\"tables\":[{\"family\":\"inet\",\"name\":\"filter\","
+                 "\"sets\":[{\"name\":\"blocked4\",\"type\":\"ipv4_addr\",\"flags\":\"interval\","
+                 "\"timeout\":null,\"elements\":[{\"value\":\"10.0.0.0/24\",\"timeout\":null}]},"
+                 "{\"name\":\"allowed_ports\",\"type\":\"inet_service\",\"flags\":\"timeout\","
+                 "\"timeout\":3600,\"elements\":[{\"value\":\"22\",\"timeout\":300},"
+                 "{\"value\":\"80\",\"timeout\":null}]}],\"chains\":[{\"name\":\"input\","
+                 "\"type\":\"filter\",\"hook\":\"input\",\"priority\":0,\"policy\":\"accept\","
+                 "\"rules\":[{\"expr\":{\"statements\":[{\"type\":\"match\",\"left\":\"ip saddr\","
+                 "\"op\":\"in\",\"right\":{\"@set\":\"blocked4\"}},{\"type\":\"accept\"}]}}]}]}]}");
+    expect_invalid("{\"version\":1,\"tables\":[{\"family\":\"inet\",\"name\":\"filter\","
+                   "\"sets\":{}}]}");
+    expect_invalid("{\"version\":1,\"tables\":[{\"family\":\"inet\",\"name\":\"filter\","
+                   "\"sets\":[1]}]}");
+    expect_invalid("{\"version\":1,\"tables\":[{\"family\":\"inet\",\"name\":\"filter\","
+                   "\"sets\":[{\"name\":\"blocked4\",\"type\":\"ipv4_addr\"},"
+                   "{\"name\":\"blocked4\",\"type\":\"ipv4_addr\"}]}]}");
+    expect_invalid("{\"version\":1,\"tables\":[{\"family\":\"inet\",\"name\":\"filter\","
+                   "\"sets\":[{\"name\":\"set\",\"type\":\"ipv4_addr\"}]}]}");
+    expect_invalid("{\"version\":1,\"tables\":[{\"family\":\"inet\",\"name\":\"filter\","
+                   "\"sets\":[{\"name\":\"blocked4\",\"type\":\"ipv4_addr; drop\"}]}]}");
+    expect_invalid("{\"version\":1,\"tables\":[{\"family\":\"inet\",\"name\":\"filter\","
+                   "\"sets\":[{\"name\":\"blocked4\",\"type\":\"ipv4_addr\","
+                   "\"elements\":[{\"value\":\"10.0.0.1; drop\"}]}]}]}");
+    expect_invalid("{\"version\":1,\"tables\":[{\"family\":\"inet\",\"name\":\"filter\","
+                   "\"sets\":[{\"name\":\"blocked4\",\"type\":\"ipv4_addr\",\"flags\":\"interval\","
+                   "\"elements\":[{\"value\":\"10.0.0.0/24\"},{\"value\":\"10.0.0.0/24\"}]}]}]}");
+    expect_invalid("{\"version\":1,\"tables\":[{\"family\":\"inet\",\"name\":\"filter\","
+                   "\"sets\":[{\"name\":\"blocked4\",\"type\":\"ipv4_addr\",\"flags\":\"\","
+                   "\"elements\":[{\"value\":\"10.0.0.1\",\"timeout\":60}]}]}]}");
+
     /* table level */
     expect_invalid("{\"version\":1,\"tables\":[{\"family\":\"evil; flush\",\"name\":\"filter\"}]}");
     expect_invalid("{\"version\":1,\"tables\":[{\"family\":\"inet\",\"name\":\"bad name\"}]}");

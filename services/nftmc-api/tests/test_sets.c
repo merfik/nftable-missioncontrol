@@ -145,6 +145,73 @@ static void expect_diff(const char *old_json, const char *new_json,
     json_free(n);
 }
 
+static void expect_diff_script(const char *old_json, const char *new_json,
+                               const char *expected, int added, int removed,
+                               int changed) {
+    char *perr = NULL;
+    json_value_t *o = old_json ? json_parse(old_json, strlen(old_json), &perr) : NULL;
+    free(perr);
+    perr = NULL;
+    json_value_t *n = new_json ? json_parse(new_json, strlen(new_json), &perr) : NULL;
+    free(perr);
+    char *script = NULL;
+    nft_elem_diff_t d = {0};
+    int rc = nft_set_diff_script("inet", "filter", "blocked4", o, n, &script, &d);
+    checks++;
+    if (rc != 0 || !script || strcmp(script, expected) != 0 ||
+        d.added != added || d.removed != removed || d.changed != changed) {
+        printf("FAIL: diff script %s -> %s: rc=%d +%d -%d ~%d\n  expected:\n%s  got:\n%s\n",
+               old_json ? old_json : "null", new_json ? new_json : "null",
+               rc, d.added, d.removed, d.changed, expected,
+               script ? script : "(null)");
+        failures++;
+    }
+    free(script);
+    json_free(o);
+    json_free(n);
+}
+
+static void expect_doc_diffs(const char *old_json, const char *new_json,
+                             const char *expected_json) {
+    char *perr = NULL;
+    json_value_t *old_doc = old_json ? json_parse(old_json, strlen(old_json), &perr) : NULL;
+    free(perr); perr = NULL;
+    json_value_t *new_doc = new_json ? json_parse(new_json, strlen(new_json), &perr) : NULL;
+    free(perr); perr = NULL;
+    json_value_t *expected = json_parse(expected_json, strlen(expected_json), &perr);
+    free(perr); perr = NULL;
+    json_value_t *got = NULL;
+    char *exp_s = expected ? json_stringify(expected, 0) : NULL;
+    checks++;
+    int rc = nft_set_diff_documents(old_doc, new_doc, &got);
+    char *got_s = got ? json_stringify(got, 0) : NULL;
+    if (rc != 0 || !got || !exp_s || !got_s || strcmp(exp_s, got_s) != 0) {
+        printf("FAIL: diff documents: rc=%d\n  expected: %s\n  got:      %s\n",
+               rc, exp_s ? exp_s : "(null)", got_s ? got_s : "(null)");
+        failures++;
+    }
+    free(exp_s);
+    free(got_s);
+    json_free(expected);
+    json_free(got);
+    json_free(old_doc);
+    json_free(new_doc);
+}
+
+static void expect_doc_diff_invalid(const char *old_json, const char *new_json) {
+    char *perr = NULL;
+    json_value_t *old_doc = old_json ? json_parse(old_json, strlen(old_json), &perr) : NULL;
+    free(perr); perr = NULL;
+    json_value_t *new_doc = new_json ? json_parse(new_json, strlen(new_json), &perr) : NULL;
+    free(perr); perr = NULL;
+    json_value_t *got = NULL;
+    checks++;
+    if (nft_set_diff_documents(old_doc, new_doc, &got) == 0 || got) failures++;
+    json_free(got);
+    json_free(old_doc);
+    json_free(new_doc);
+}
+
 int main(void) {
     /* ---- set types ---- */
     check(nft_set_type_is_valid("ipv4_addr"), "type ipv4_addr");
@@ -361,6 +428,159 @@ int main(void) {
                 "[{\"value\":\"10.0.0.2\"},{\"value\":\"10.0.0.3\"}]", 1, 1, 0);
     expect_diff("[{\"value\":\"10.0.0.1\"},{\"value\":\"10.0.0.1\"}]",
                 "[{\"value\":\"10.0.0.1\"}]", 0, 0, 0);
+
+    /* ---- incremental element reconciliation script ---- */
+    expect_diff_script("[]", "[]", "", 0, 0, 0);
+    expect_diff_script(NULL, NULL, "", 0, 0, 0);
+    expect_diff_script("[{\"value\":\"10.0.0.1\"}]",
+                       "[{\"value\":\"10.0.0.1\"}]", "", 0, 0, 0);
+    expect_diff_script("[{\"value\":\"10.0.0.1\"}]",
+                       "[{\"value\":\"10.0.0.1\"},{\"value\":\"10.0.0.2\"}]",
+                       "add element inet filter blocked4 { 10.0.0.2 }\n",
+                       1, 0, 0);
+    expect_diff_script("[{\"value\":\"10.0.0.1\"}]",
+                       "[{\"value\":\"10.0.0.2\"}]",
+                       "delete element inet filter blocked4 { 10.0.0.1 }\n"
+                       "add element inet filter blocked4 { 10.0.0.2 }\n",
+                       1, 1, 0);
+    expect_diff_script("[{\"value\":\"10.0.0.1\"}]",
+                       "[{\"value\":\"10.0.0.1\",\"timeout\":300}]",
+                       "delete element inet filter blocked4 { 10.0.0.1 }\n"
+                       "add element inet filter blocked4 { 10.0.0.1 timeout 300s }\n",
+                       0, 0, 1);
+    expect_diff_script("[{\"value\":\"10.0.0.1\",\"timeout\":60}]",
+                       "[{\"value\":\"10.0.0.1\"}]",
+                       "delete element inet filter blocked4 { 10.0.0.1 }\n"
+                       "add element inet filter blocked4 { 10.0.0.1 }\n",
+                       0, 0, 1);
+    expect_diff_script("[{\"value\":\"10.0.0.2\"},{\"value\":\"10.0.0.1\"}]",
+                       "[{\"value\":\"10.0.0.3\"},{\"value\":\"10.0.0.1\",\"timeout\":90}]",
+                       "delete element inet filter blocked4 { 10.0.0.1 }\n"
+                       "add element inet filter blocked4 { 10.0.0.1 timeout 90s }\n"
+                       "delete element inet filter blocked4 { 10.0.0.2 }\n"
+                       "add element inet filter blocked4 { 10.0.0.3 }\n",
+                       1, 1, 1);
+    {
+        char *script = NULL;
+        char *perr = NULL;
+        const char *ok_json = "[{\"value\":\"10.0.0.1\"}]";
+        json_value_t *n = json_parse(ok_json, strlen(ok_json), &perr);
+        free(perr);
+        perr = NULL;
+        checks++;
+        if (nft_set_diff_script("inet", "filter", "blocked4", NULL, n, &script, NULL) != 0)
+            failures++;
+        free(script);
+        script = NULL;
+        checks++;
+        if (nft_set_diff_script("evil", "filter", "blocked4", NULL, n, &script, NULL) == 0)
+            failures++;
+        checks++;
+        if (nft_set_diff_script("inet", "bad table", "blocked4", NULL, n, &script, NULL) == 0)
+            failures++;
+        checks++;
+        if (nft_set_diff_script("inet", "filter", "set", NULL, n, &script, NULL) == 0)
+            failures++;
+        const char *bad_json = "[{\"value\":\"10.0.0.1; drop\"}]";
+        json_value_t *bad = json_parse(bad_json, strlen(bad_json), &perr);
+        free(perr);
+        checks++;
+        if (nft_set_diff_script("inet", "filter", "blocked4", NULL, bad, &script, NULL) == 0)
+            failures++;
+        json_free(n);
+        json_free(bad);
+    }
+
+    /* ---- export document set diff (dry-run preview) ---- */
+    expect_doc_diffs(NULL, NULL, "[]");
+    expect_doc_diffs("{\"version\":1,\"tables\":[]}",
+                     "{\"version\":1,\"tables\":[]}", "[]");
+    {
+        const char *d1 = "{\"version\":1,\"tables\":[{\"family\":\"inet\",\"name\":\"filter\","
+                         "\"sets\":[{\"name\":\"blocked4\",\"type\":\"ipv4_addr\","
+                         "\"flags\":\"\",\"timeout\":null,\"elements\":["
+                         "{\"value\":\"10.0.0.1\",\"timeout\":null}]}]}]}";
+        const char *d2 = "{\"version\":1,\"tables\":[{\"family\":\"inet\",\"name\":\"filter\","
+                         "\"sets\":[{\"name\":\"blocked4\",\"type\":\"ipv4_addr\","
+                         "\"flags\":\"\",\"timeout\":null,\"elements\":["
+                         "{\"value\":\"10.0.0.1\",\"timeout\":null},"
+                         "{\"value\":\"10.0.0.2\",\"timeout\":null}]}]}]}";
+        const char *d3 = "{\"version\":1,\"tables\":[{\"family\":\"inet\",\"name\":\"filter\","
+                         "\"sets\":[{\"name\":\"blocked4\",\"type\":\"ipv4_addr\","
+                         "\"flags\":\"timeout\",\"timeout\":null,\"elements\":["
+                         "{\"value\":\"10.0.0.1\",\"timeout\":300},"
+                         "{\"value\":\"10.0.0.2\",\"timeout\":null}]},"
+                         "{\"name\":\"allow4\",\"type\":\"ipv4_addr\","
+                         "\"flags\":\"\",\"timeout\":null,\"elements\":["
+                         "{\"value\":\"192.0.2.10\",\"timeout\":null},"
+                         "{\"value\":\"192.0.2.2\",\"timeout\":null}]}]}]}";
+        /* unchanged set is omitted */
+        expect_doc_diffs(d1, d1, "[]");
+        expect_doc_diffs(d1, d2,
+            "[{\"family\":\"inet\",\"table\":\"filter\",\"set\":\"blocked4\","
+            "\"change\":\"updated\",\"definition_changed\":false,"
+            "\"added\":1,\"removed\":0,\"changed\":0,"
+            "\"script\":\"add element inet filter blocked4 { 10.0.0.2 }\\n\"}]");
+        expect_doc_diffs(d2, d3,
+            "[{\"family\":\"inet\",\"table\":\"filter\",\"set\":\"blocked4\","
+            "\"change\":\"updated\",\"definition_changed\":true,"
+            "\"added\":0,\"removed\":0,\"changed\":1,"
+            "\"script\":\"delete element inet filter blocked4 { 10.0.0.1 }\\n"
+            "add element inet filter blocked4 { 10.0.0.1 timeout 300s }\\n\"},"
+            "{\"family\":\"inet\",\"table\":\"filter\",\"set\":\"allow4\","
+            "\"change\":\"added\",\"definition_changed\":true,"
+            "\"added\":2,\"removed\":0,\"changed\":0,"
+            "\"script\":\"add element inet filter allow4 { 192.0.2.10 }\\n"
+            "add element inet filter allow4 { 192.0.2.2 }\\n\"}]");
+        expect_doc_diffs(d3, d1,
+            "[{\"family\":\"inet\",\"table\":\"filter\",\"set\":\"blocked4\","
+            "\"change\":\"updated\",\"definition_changed\":true,"
+            "\"added\":0,\"removed\":1,\"changed\":1,"
+            "\"script\":\"delete element inet filter blocked4 { 10.0.0.1 }\\n"
+            "add element inet filter blocked4 { 10.0.0.1 }\\n"
+            "delete element inet filter blocked4 { 10.0.0.2 }\\n\"},"
+            "{\"family\":\"inet\",\"table\":\"filter\",\"set\":\"allow4\","
+            "\"change\":\"removed\",\"definition_changed\":true,"
+            "\"added\":0,\"removed\":2,\"changed\":0,"
+            "\"script\":\"delete element inet filter allow4 { 192.0.2.10 }\\n"
+            "delete element inet filter allow4 { 192.0.2.2 }\\n\"}]");
+    }
+    /* definition-only change (type change with no elements) */
+    expect_doc_diffs(
+        "{\"tables\":[{\"family\":\"inet\",\"name\":\"filter\",\"sets\":["
+        "{\"name\":\"ports\",\"type\":\"inet_service\",\"flags\":\"\",\"timeout\":null,"
+        "\"elements\":[]}]}]}",
+        "{\"tables\":[{\"family\":\"inet\",\"name\":\"filter\",\"sets\":["
+        "{\"name\":\"ports\",\"type\":\"inet_proto\",\"flags\":\"\",\"timeout\":null,"
+        "\"elements\":[]}]}]}",
+        "[{\"family\":\"inet\",\"table\":\"filter\",\"set\":\"ports\","
+        "\"change\":\"updated\",\"definition_changed\":true,"
+        "\"added\":0,\"removed\":0,\"changed\":0,\"script\":\"\"}]");
+    /* table present only in old/new */
+    expect_doc_diffs(
+        "{\"tables\":[{\"family\":\"inet\",\"name\":\"old\",\"sets\":["
+        "{\"name\":\"s1\",\"type\":\"ipv4_addr\",\"flags\":\"\",\"timeout\":null,"
+        "\"elements\":[{\"value\":\"10.0.0.1\",\"timeout\":null}]}]}]}",
+        "{\"tables\":[{\"family\":\"inet\",\"name\":\"new\",\"sets\":["
+        "{\"name\":\"s2\",\"type\":\"ipv4_addr\",\"flags\":\"\",\"timeout\":null,"
+        "\"elements\":[{\"value\":\"10.0.0.9\",\"timeout\":null}]}]}]}",
+        "[{\"family\":\"inet\",\"table\":\"old\",\"set\":\"s1\","
+        "\"change\":\"removed\",\"definition_changed\":true,"
+        "\"added\":0,\"removed\":1,\"changed\":0,"
+        "\"script\":\"delete element inet old s1 { 10.0.0.1 }\\n\"},"
+        "{\"family\":\"inet\",\"table\":\"new\",\"set\":\"s2\","
+        "\"change\":\"added\",\"definition_changed\":true,"
+        "\"added\":1,\"removed\":0,\"changed\":0,"
+        "\"script\":\"add element inet new s2 { 10.0.0.9 }\\n\"}]");
+    /* malformed input */
+    expect_doc_diff_invalid("{\"tables\":{}}", NULL);
+    expect_doc_diff_invalid("[]", NULL);
+    expect_doc_diff_invalid(NULL, "{\"tables\":[{\"family\":\"evil\",\"name\":\"x\"}]}");
+    expect_doc_diff_invalid(
+        "{\"tables\":[{\"family\":\"inet\",\"name\":\"filter\",\"sets\":["
+        "{\"name\":\"set\",\"type\":\"ipv4_addr\",\"elements\":[]}]}]}", NULL);
+    expect_doc_diff_invalid(
+        "{\"tables\":[{\"family\":\"inet\",\"name\":\"filter\",\"sets\":{}}]}", NULL);
 
     /* ---- AST @set references ---- */
     expect_rule("{\"statements\":[{\"type\":\"match\",\"left\":\"ip saddr\",\"op\":\"in\","

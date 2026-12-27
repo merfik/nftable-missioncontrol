@@ -12,6 +12,7 @@ const STATUS_TYPE = {
 
 const RECOMMENDED_ACTIONS = [
   'firewall.apply',
+  'firewall.rollback',
   'firewall.restore',
   'cluster.server.delete',
   'cluster.server.promote',

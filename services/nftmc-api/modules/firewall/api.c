@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "firewall.h"
 #include "ast.h"
+#include "sets.h"
 #include "transfer.h"
 #include "approval.h"
 #include "nftmc_json.h"
@@ -18,6 +19,15 @@ extern int nft_restore_from_file(db_pool_t *, int, const char *);
 extern int nft_apply_file(const char *);
 extern int nft_render_rule_text(const char *expr, const char *expr_raw, const char *comment,
                                 char *out, size_t cap);
+extern int nft_apply_history_record(db_pool_t *pool, int tenant_id, int user_id,
+                                    const json_value_t *doc, long long *history_id,
+                                    char *err, size_t errcap);
+extern int nft_apply_history_latest(db_pool_t *pool, int tenant_id,
+                                    long long *history_id, json_value_t **doc_out,
+                                    char *err, size_t errcap);
+extern int nft_apply_history_target(db_pool_t *pool, int tenant_id, long long history_id,
+                                    long long *resolved_id, json_value_t **doc_out,
+                                    char *err, size_t errcap);
 
 static int get_tenant_id(http_request_t *req) {
     if (req->session) {
@@ -500,13 +510,34 @@ static int handle_rules_delete(http_request_t *req, http_response_t *res, void *
     return http_response_empty(res, 204);
 }
 
-/* ---------- apply / backup / restore ---------- */
+/* ---------- apply / backup / restore / rollback ---------- */
+
+/* Write an nft script to a temporary file and apply it. Returns 0 on success;
+   on failure sets *err_out to a static message. */
+static int apply_script_text(const char *script, const char **err_out) {
+    char tmp[] = "/tmp/nftmc_applyXXXXXX";
+    int fd = mkstemp(tmp);
+    if (fd < 0) { *err_out = "mkstemp failed"; return -1; }
+    size_t len = strlen(script);
+    ssize_t w = write(fd, script, len);
+    close(fd);
+    if (w < 0 || (size_t)w != len) {
+        unlink(tmp);
+        *err_out = "Failed to write temp file";
+        return -1;
+    }
+    int ret = nft_apply_file(tmp);
+    unlink(tmp);
+    if (ret != 0) *err_out = "nft apply failed";
+    return ret;
+}
 
 static int handle_apply(http_request_t *req, http_response_t *res, void *ud) {
     db_pool_t *pool = ud;
     if (approval_require(req, res, pool, "firewall.apply", "firewall", "0", 0,
                          req->body ? req->body : "{}") != 0) return 0;
     int tid = get_tenant_id(req);
+    int uid = req->session ? atoi(json_get_string(req->session, "user_id", "0")) : 0;
     char *script = NULL;
     char *err = NULL;
 
@@ -519,32 +550,178 @@ static int handle_apply(http_request_t *req, http_response_t *res, void *ud) {
         free(err);
         return http_response_json(res, 400, obj);
     }
+    free(err);
 
     int dry = json_get_bool(req->json, "dry_run", 0);
+
+    /*
+     * Preview named set changes against the most recent applied snapshot.
+     * The same exported document is recorded as the new apply snapshot once
+     * the live apply succeeds, so dry-run and apply compute identical diffs.
+     */
+    json_value_t *cur_doc = NULL;
+    json_value_t *set_diffs = NULL;
+    if (transfer_export_tenant(pool, tid, &cur_doc) == 0 && cur_doc) {
+        json_value_t *prev_doc = NULL;
+        long long prev_id = 0;
+        char hist_err[160] = "";
+        (void)nft_apply_history_latest(pool, tid, &prev_id, &prev_doc,
+                                       hist_err, sizeof(hist_err));
+        if (nft_set_diff_documents(prev_doc, cur_doc, &set_diffs) != 0)
+            set_diffs = NULL;
+        json_free(prev_doc);
+    }
+
     int ret = 0;
     const char *apply_err = NULL;
-    if (!dry) {
-        char tmp[] = "/tmp/nftmc_applyXXXXXX";
-        int fd = mkstemp(tmp);
-        if (fd < 0) { free(script); return http_response_text(res, 500, "mkstemp failed"); }
-        size_t len = strlen(script);
-        ssize_t w = write(fd, script, len);
-        close(fd);
-        if (w < 0 || (size_t)w != len) {
-            unlink(tmp);
-            free(script);
-            return http_response_text(res, 500, "Failed to write temp file");
-        }
-        ret = nft_apply_file(tmp);
-        unlink(tmp);
-        if (ret != 0) apply_err = "nft apply failed";
-    }
-    free(script);
+    if (!dry) ret = apply_script_text(script, &apply_err);
 
     json_value_t *obj = json_object();
     json_object_set(obj, "success", json_bool(ret == 0));
-    if (ret != 0) json_object_set(obj, "error", json_string(apply_err));
+    json_object_set(obj, "dry_run", json_bool(dry));
+    if (dry) json_object_set(obj, "script", json_string(script ? script : ""));
+    json_object_set(obj, "set_diffs", set_diffs ? set_diffs : json_array());
+    if (ret != 0) {
+        json_object_set(obj, "error", json_string(apply_err ? apply_err : "nft apply failed"));
+    } else if (!dry) {
+        long long hid = 0;
+        char herr[160] = "";
+        if (cur_doc &&
+            nft_apply_history_record(pool, tid, uid, cur_doc, &hid,
+                                     herr, sizeof(herr)) == 0) {
+            json_object_set(obj, "apply_history_id", json_number((double)hid));
+        } else {
+            json_object_set(obj, "warning",
+                            json_string("apply succeeded but history snapshot was not recorded"));
+        }
+    }
+    json_free(cur_doc);
+    free(script);
     return http_response_json(res, ret == 0 ? 200 : 500, obj);
+}
+
+static int handle_apply_history(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT h.id,h.checksum,h.created_by,u.username,h.created_at "
+        "FROM firewall_apply_history h LEFT JOIN users u ON u.id=h.created_by "
+        "WHERE h.tenant_id=? ORDER BY h.id DESC LIMIT 100");
+    json_value_t *rows = NULL;
+    int rc = stmt ? db_stmt_query(stmt, &rows, 1, &tid) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0) {
+        json_free(rows);
+        return http_response_text(res, 500, "DB query failed");
+    }
+    return http_response_json(res, 200, rows ? rows : json_array());
+}
+
+static int handle_rollback(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    if (approval_require(req, res, pool, "firewall.rollback", "firewall", "0", 0,
+                         req->body ? req->body : "{}") != 0) return 0;
+    int tid = get_tenant_id(req);
+    int uid = req->session ? atoi(json_get_string(req->session, "user_id", "0")) : 0;
+
+    long long requested = 0;
+    json_value_t *hv = json_object_get(req->json, "history_id");
+    if (hv) {
+        double d = hv->type == JSON_NUMBER ? hv->data.number : -1;
+        if (d <= 0 || d != (double)(long long)d)
+            return http_response_text(res, 400, "Invalid history_id");
+        requested = (long long)d;
+    }
+
+    char err[256] = "";
+    long long target_id = 0;
+    json_value_t *target = NULL;
+    if (nft_apply_history_target(pool, tid, requested, &target_id, &target,
+                                 err, sizeof(err)) != 0) {
+        int missing = strstr(err, "not found") != NULL ||
+                      strstr(err, "no previous") != NULL ||
+                      strstr(err, "no apply history") != NULL;
+        return http_response_text(res, missing ? 404 : 500,
+                                  err[0] ? err : "Rollback snapshot unavailable");
+    }
+
+    json_value_t *current = NULL;
+    if (transfer_export_tenant(pool, tid, &current) != 0 || !current) {
+        json_free(target);
+        return http_response_text(res, 500, "Cannot snapshot current configuration");
+    }
+
+    int ntables = 0, nchains = 0, nrules = 0, nsets = 0;
+    if (transfer_import_tenant(pool, tid, target, 1, uid,
+                               &ntables, &nchains, &nrules, &nsets,
+                               err, sizeof(err)) != 0) {
+        json_free(target);
+        json_free(current);
+        return http_response_text(res, 400, err[0] ? err : "Rollback import failed");
+    }
+
+    char *script = NULL;
+    char *verr = NULL;
+    int vrc = nft_validate_ruleset(pool, tid, &script, &verr);
+    int ret = -1;
+    const char *apply_err = NULL;
+    if (vrc != 0) {
+        apply_err = verr ? verr : "ruleset validation failed";
+    } else {
+        ret = apply_script_text(script, &apply_err);
+    }
+    free(script);
+
+    if (ret != 0) {
+        /* Keep the database consistent with the live ruleset on failure. */
+        char rerr[160] = "";
+        int rt = 0, rc = 0, rr = 0, rs = 0;
+        int restored = transfer_import_tenant(pool, tid, current, 1, uid,
+                                              &rt, &rc, &rr, &rs,
+                                              rerr, sizeof(rerr)) == 0;
+        json_value_t *obj = json_object();
+        json_object_set(obj, "success", json_bool(0));
+        json_object_set(obj, "error",
+                        json_string(apply_err ? apply_err : "rollback failed"));
+        json_object_set(obj, "history_id", json_number((double)target_id));
+        json_object_set(obj, "restored_db", json_bool(restored));
+        free(verr);
+        json_free(target);
+        json_free(current);
+        return http_response_json(res, vrc != 0 ? 400 : 500, obj);
+    }
+    free(verr);
+
+    json_value_t *new_doc = NULL;
+    long long hid = 0;
+    char herr[160] = "";
+    int recorded = 0;
+    if (transfer_export_tenant(pool, tid, &new_doc) == 0 && new_doc &&
+        nft_apply_history_record(pool, tid, uid, new_doc, &hid,
+                                 herr, sizeof(herr)) == 0) {
+        recorded = 1;
+    }
+    json_free(new_doc);
+    json_free(target);
+    json_free(current);
+
+    json_value_t *obj = json_object();
+    json_object_set(obj, "success", json_bool(1));
+    json_object_set(obj, "rolled_back_to", json_number((double)target_id));
+    json_object_set(obj, "tables", json_number(ntables));
+    json_object_set(obj, "chains", json_number(nchains));
+    json_object_set(obj, "rules", json_number(nrules));
+    json_object_set(obj, "sets", json_number(nsets));
+    if (recorded) {
+        json_object_set(obj, "apply_history_id", json_number((double)hid));
+    } else {
+        json_object_set(obj, "warning",
+                        json_string("rollback applied but history snapshot was not recorded"));
+    }
+    return http_response_json(res, 200, obj);
 }
 
 static int handle_backup(http_request_t *req, http_response_t *res, void *ud) {
@@ -593,6 +770,8 @@ int firewall_register_routes(http_server_t *srv, db_pool_t *pool) {
     http_server_add_route(srv, "DELETE", "/api/v1/firewall/rules/{id}", handle_rules_delete, pool);
 
     http_server_add_route(srv, "POST", "/api/v1/firewall/apply", handle_apply, pool);
+    http_server_add_route(srv, "GET", "/api/v1/firewall/apply-history", handle_apply_history, pool);
+    http_server_add_route(srv, "POST", "/api/v1/firewall/rollback", handle_rollback, pool);
     http_server_add_route(srv, "POST", "/api/v1/firewall/backup", handle_backup, pool);
     http_server_add_route(srv, "POST", "/api/v1/firewall/restore", handle_restore, pool);
     firewall_register_transfer_routes(srv, pool);

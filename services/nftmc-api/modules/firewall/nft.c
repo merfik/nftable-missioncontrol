@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 #define _GNU_SOURCE
 #include "ast.h"
+#include "sets.h"
+#include "transfer.h"
 #include "nftmc_db.h"
 #include "nftmc_json.h"
+#include "nftmc_sha256.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -69,41 +72,66 @@ static int buf_addf(buf_t *b, const char *fmt, ...) {
     return 0;
 }
 
-/* ---------- line -> rule id map (for nft -c error attribution) ---------- */
+/* ---------- line -> rule/set id map (for nft -c error attribution) ---------- */
 
 typedef struct {
-    int *ids;
+    int rule_id;
+    int set_id;
+} line_entry_t;
+
+typedef struct {
+    line_entry_t *entries;
     size_t count;
     size_t cap;
 } line_map_t;
 
-static void line_map_set(line_map_t *m, size_t line, int id) {
-    if (line == 0) return;
+static line_entry_t *line_map_entry(line_map_t *m, size_t line) {
+    if (line == 0) return NULL;
     if (line >= m->cap) {
         size_t ncap = m->cap ? m->cap : 64;
         while (ncap <= line) ncap *= 2;
-        int *nids = realloc(m->ids, ncap * sizeof(int));
-        if (!nids) return;
-        for (size_t i = m->cap; i < ncap; i++) nids[i] = 0;
-        m->ids = nids;
+        line_entry_t *nentries = realloc(m->entries, ncap * sizeof(line_entry_t));
+        if (!nentries) return NULL;
+        for (size_t i = m->cap; i < ncap; i++) {
+            nentries[i].rule_id = 0;
+            nentries[i].set_id = 0;
+        }
+        m->entries = nentries;
         m->cap = ncap;
     }
-    m->ids[line] = id;
+    return &m->entries[line];
 }
 
-static int line_map_get(const line_map_t *m, size_t line) {
-    return line < m->cap ? m->ids[line] : 0;
+static void line_map_set_rule(line_map_t *m, size_t line, int rule_id) {
+    line_entry_t *e = line_map_entry(m, line);
+    if (e) e->rule_id = rule_id;
+}
+
+static void line_map_set_set(line_map_t *m, size_t line, int set_id) {
+    line_entry_t *e = line_map_entry(m, line);
+    if (e) e->set_id = set_id;
+}
+
+static int line_map_get_rule(const line_map_t *m, size_t line) {
+    return line < m->cap ? m->entries[line].rule_id : 0;
+}
+
+static int line_map_get_set(const line_map_t *m, size_t line) {
+    return line < m->cap ? m->entries[line].set_id : 0;
 }
 
 static void line_map_merge(line_map_t *dst, const line_map_t *src, size_t offset) {
     for (size_t i = 1; i < src->cap; i++) {
-        if (src->ids[i] > 0) line_map_set(dst, i + offset, src->ids[i]);
+        if (src->entries[i].rule_id > 0)
+            line_map_set_rule(dst, i + offset, src->entries[i].rule_id);
+        if (src->entries[i].set_id > 0)
+            line_map_set_set(dst, i + offset, src->entries[i].set_id);
     }
 }
 
 static void line_map_free(line_map_t *m) {
-    free(m->ids);
-    m->ids = NULL;
+    free(m->entries);
+    m->entries = NULL;
     m->count = m->cap = 0;
 }
 
@@ -221,12 +249,31 @@ static void persist_render_error(db_pool_t *pool, int rule_id, const char *msg) 
     db_pool_release(pool, conn);
 }
 
+static void persist_set_render_error(db_pool_t *pool, int set_id, const char *msg) {
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return;
+    MYSQL_STMT *stmt = db_prepare(conn, "UPDATE nft_sets SET render_error=? WHERE id=?");
+    if (stmt) {
+        const char *value = msg;
+        db_stmt_exec(stmt, 2, &value, 1, &set_id);
+        db_stmt_close(stmt);
+    }
+    db_pool_release(pool, conn);
+}
+
 static void clear_render_errors(db_pool_t *pool, int tenant_id) {
     MYSQL *conn = db_pool_acquire(pool);
     if (!conn) return;
     MYSQL_STMT *stmt = db_prepare(conn,
         "UPDATE nft_rules r JOIN nft_chains c ON c.id=r.chain_id "
         "JOIN nft_tables t ON t.id=c.table_id SET r.render_error=NULL WHERE t.tenant_id=?");
+    if (stmt) {
+        db_stmt_exec(stmt, 1, &tenant_id);
+        db_stmt_close(stmt);
+    }
+    stmt = db_prepare(conn,
+        "UPDATE nft_sets s JOIN nft_tables t ON t.id=s.table_id "
+        "SET s.render_error=NULL WHERE t.tenant_id=?");
     if (stmt) {
         db_stmt_exec(stmt, 1, &tenant_id);
         db_stmt_close(stmt);
@@ -309,7 +356,7 @@ static int render_rules_cb(void *vctx, char *out, size_t cap, size_t *written) {
             n = snprintf(out + off, cap - off, "    # unrenderable rule id=%d\n", rule_id);
         } else {
             line++;
-            if (ctx->map) line_map_set(ctx->map, line, rule_id);
+            if (ctx->map) line_map_set_rule(ctx->map, line, rule_id);
             n = snprintf(out + off, cap - off, "    %s\n", text);
         }
         if (n < 0 || (size_t)n >= cap - off) { rc = AST_ERR_OVERFLOW; break; }
@@ -318,6 +365,130 @@ static int render_rules_cb(void *vctx, char *out, size_t cap, size_t *written) {
     json_free(rules);
     *written = off;
     return rc;
+}
+
+/* ---------- named sets: DB load + per-table render helpers ---------- */
+
+typedef struct {
+    nft_set_spec_t *sets;
+    nft_set_element_spec_t **element_specs;
+    json_value_t **element_rows;
+    int *ids;
+    json_value_t *rows;
+    size_t count;
+    size_t allocated;
+} table_sets_t;
+
+static void table_sets_free(table_sets_t *ts) {
+    if (!ts) return;
+    for (size_t i = 0; i < ts->allocated; i++) {
+        free(ts->element_specs ? ts->element_specs[i] : NULL);
+        json_free(ts->element_rows ? ts->element_rows[i] : NULL);
+    }
+    free(ts->element_specs);
+    free(ts->element_rows);
+    free(ts->sets);
+    free(ts->ids);
+    json_free(ts->rows);
+    memset(ts, 0, sizeof(*ts));
+}
+
+static int load_table_sets(db_pool_t *pool, int table_id, table_sets_t *out) {
+    memset(out, 0, sizeof(*out));
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return -1;
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT id,name,type,flags,timeout_secs FROM nft_sets "
+        "WHERE table_id=? ORDER BY name ASC, id ASC");
+    json_value_t *rows = NULL;
+    int qrc = stmt ? db_stmt_query(stmt, &rows, 1, &table_id) : -1;
+    if (stmt) db_stmt_close(stmt);
+    if (qrc != 0 || !rows || rows->type != JSON_ARRAY) {
+        json_free(rows);
+        db_pool_release(pool, conn);
+        return -1;
+    }
+    out->rows = rows;
+    size_t n = rows->data.array.count;
+    if (n == 0) {
+        db_pool_release(pool, conn);
+        return 0;
+    }
+    out->sets = calloc(n, sizeof(*out->sets));
+    out->element_specs = calloc(n, sizeof(*out->element_specs));
+    out->element_rows = calloc(n, sizeof(*out->element_rows));
+    out->ids = calloc(n, sizeof(*out->ids));
+    out->allocated = n;
+    if (!out->sets || !out->element_specs || !out->element_rows || !out->ids) {
+        table_sets_free(out);
+        db_pool_release(pool, conn);
+        return -1;
+    }
+
+    for (size_t i = 0; i < n; i++) {
+        json_value_t *row = rows->data.array.items[i];
+        int set_id = atoi(json_get_string(row, "id", "0"));
+        out->ids[i] = set_id;
+        out->sets[i].name = json_get_string(row, "name", NULL);
+        out->sets[i].type = json_get_string(row, "type", NULL);
+        out->sets[i].flags = json_get_string(row, "flags", "");
+        const char *tval = json_get_string(row, "timeout_secs", NULL);
+        out->sets[i].timeout = tval ? atoi(tval) : 0;
+
+        MYSQL_STMT *estmt = db_prepare(conn,
+            "SELECT elem_value,timeout_secs FROM nft_set_elements "
+            "WHERE set_id=? ORDER BY elem_value ASC, id ASC");
+        json_value_t *erows = NULL;
+        int erc = estmt ? db_stmt_query(estmt, &erows, 1, &set_id) : -1;
+        if (estmt) db_stmt_close(estmt);
+        if (erc != 0 || !erows || erows->type != JSON_ARRAY) {
+            json_free(erows);
+            out->count = i;
+            table_sets_free(out);
+            db_pool_release(pool, conn);
+            return -1;
+        }
+        out->element_rows[i] = erows;
+        size_t ec = erows->data.array.count;
+        nft_set_element_spec_t *els = ec ? calloc(ec, sizeof(*els)) : NULL;
+        if (ec && !els) {
+            out->count = i + 1;
+            table_sets_free(out);
+            db_pool_release(pool, conn);
+            return -1;
+        }
+        for (size_t j = 0; j < ec; j++) {
+            json_value_t *er = erows->data.array.items[j];
+            els[j].value = json_get_string(er, "elem_value", NULL);
+            const char *et = json_get_string(er, "timeout_secs", NULL);
+            els[j].timeout = et ? atoi(et) : 0;
+        }
+        out->element_specs[i] = els;
+        out->sets[i].elements = els;
+        out->sets[i].element_count = ec;
+        out->count = i + 1;
+    }
+    db_pool_release(pool, conn);
+    return 0;
+}
+
+/* Render one set into a malloc'd buffer, growing as needed. */
+static int render_set_alloc(const nft_set_spec_t *set, char **out_buf) {
+    *out_buf = NULL;
+    size_t cap = 4096;
+    while (cap <= (4u << 20)) {
+        char *buf = malloc(cap);
+        if (!buf) return -1;
+        int rc = nft_render_set(set, buf, cap, NULL);
+        if (rc == AST_OK) {
+            *out_buf = buf;
+            return AST_OK;
+        }
+        free(buf);
+        if (rc != AST_ERR_OVERFLOW) return rc;
+        cap *= 2;
+    }
+    return AST_ERR_OVERFLOW;
 }
 
 /* ---------- DB -> nftables script ---------- */
@@ -389,11 +560,51 @@ static int generate_ruleset(db_pool_t *pool, int tenant_id, int persist_errors,
             k++;
         }
 
+        table_sets_t ts = {0};
+        nft_set_spec_t *valid_sets = NULL;
+        size_t valid_set_count = 0;
+        line_map_t set_map = {0};
+        if (load_table_sets(pool, atoi(table_id ? table_id : "0"), &ts) != 0) {
+            free(chains);
+            free(ctxs);
+            rc = -1;
+            break;
+        }
+        if (ts.count > 0) {
+            valid_sets = calloc(ts.count, sizeof(*valid_sets));
+            if (!valid_sets) {
+                table_sets_free(&ts);
+                free(chains);
+                free(ctxs);
+                rc = -1;
+                break;
+            }
+        }
+        /* Header line "table <family> <name> {" is line 1. */
+        size_t cumulative_lines = 1;
+        for (size_t si = 0; si < ts.count; si++) {
+            char *set_buf = NULL;
+            int src = render_set_alloc(&ts.sets[si], &set_buf);
+            if (src != AST_OK) {
+                if (persist_errors)
+                    persist_set_render_error(pool, ts.ids[si], "set could not be rendered");
+                continue;
+            }
+            size_t lines = count_newlines(set_buf, strlen(set_buf));
+            for (size_t ln = cumulative_lines + 1; ln <= cumulative_lines + lines; ln++)
+                if (map) line_map_set_set(&set_map, ln, ts.ids[si]);
+            cumulative_lines += lines;
+            valid_sets[valid_set_count++] = ts.sets[si];
+            free(set_buf);
+        }
+
         nft_table_spec_t spec = {
             .family = family,
             .name = table_name,
             .chains = chains,
             .chain_count = k,
+            .sets = valid_sets,
+            .set_count = valid_set_count,
         };
 
         size_t tcap = 65536;
@@ -419,6 +630,7 @@ static int generate_ruleset(db_pool_t *pool, int tenant_id, int persist_errors,
              */
             buf_addf(&out, "add table %s %s\n", family, table_name);
             buf_addf(&out, "delete table %s %s\n", family, table_name);
+            line_map_merge(&local_map, &set_map, 0);
             if (map) line_map_merge(map, &local_map, out.lines);
             buf_add(&out, tbuf);
         } else {
@@ -426,7 +638,10 @@ static int generate_ruleset(db_pool_t *pool, int tenant_id, int persist_errors,
             rc = 0; /* keep rendering the remaining tables */
         }
         free(tbuf);
+        line_map_free(&set_map);
         line_map_free(&local_map);
+        free(valid_sets);
+        table_sets_free(&ts);
         free(chains);
         free(ctxs);
         i = j;
@@ -489,11 +704,13 @@ int nft_validate_ruleset(db_pool_t *pool, int tenant_id, char **script_out, char
             char *end = NULL;
             long line = strtol(p, &end, 10);
             if (end != p && *end == ':') {
-                int rule_id = line_map_get(&map, (size_t)line);
-                if (rule_id > 0) {
+                int rule_id = line_map_get_rule(&map, (size_t)line);
+                int set_id = line_map_get_set(&map, (size_t)line);
+                if (rule_id > 0 || set_id > 0) {
                     char msg[1024];
                     snprintf(msg, sizeof(msg), "nft -c: %.900s", *errmsg);
-                    persist_render_error(pool, rule_id, msg);
+                    if (rule_id > 0) persist_render_error(pool, rule_id, msg);
+                    if (set_id > 0) persist_set_render_error(pool, set_id, msg);
                 }
                 p = end;
             }
@@ -524,4 +741,192 @@ int nft_backup_to_file(db_pool_t *pool, int tenant_id, const char *filepath) {
 int nft_restore_from_file(db_pool_t *pool, int tenant_id, const char *filepath) {
     (void)pool; (void)tenant_id;
     return nft_apply_file(filepath);
+}
+
+/* ---------- apply history snapshots (firewall_apply_history) ---------- */
+
+static void history_err(char *err, size_t errcap, const char *msg) {
+    if (err && errcap) snprintf(err, errcap, "%s", msg);
+}
+
+int nft_apply_history_record(db_pool_t *pool, int tenant_id, int user_id,
+                             const json_value_t *doc, long long *history_id,
+                             char *err, size_t errcap) {
+    if (history_id) *history_id = 0;
+    if (err && errcap) err[0] = '\0';
+    if (!pool || !doc || !history_id) {
+        history_err(err, errcap, "invalid apply history request");
+        return -1;
+    }
+    char *snapshot = json_stringify(doc, 0);
+    if (!snapshot) {
+        history_err(err, errcap, "cannot serialize apply snapshot");
+        return -1;
+    }
+    char checksum[65] = "";
+    if (nftmc_sha256_hex(snapshot, strlen(snapshot), checksum, sizeof(checksum)) != 0) {
+        free(snapshot);
+        history_err(err, errcap, "cannot checksum apply snapshot");
+        return -1;
+    }
+    char *checksum_p = checksum;
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) {
+        free(snapshot);
+        history_err(err, errcap, "DB unavailable");
+        return -1;
+    }
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "INSERT INTO firewall_apply_history (tenant_id,snapshot,checksum,created_by) "
+        "VALUES (?,?,?,?)");
+    int rc = -1;
+    if (stmt) {
+        if (user_id > 0)
+            rc = db_stmt_exec(stmt, 1, &tenant_id, 2, &snapshot, 2, &checksum_p,
+                              1, &user_id);
+        else
+            rc = db_stmt_exec(stmt, 1, &tenant_id, 2, &snapshot, 2, &checksum_p, 0);
+        if (rc == 0) *history_id = (long long)mysql_stmt_insert_id(stmt);
+        db_stmt_close(stmt);
+    }
+    db_pool_release(pool, conn);
+    free(snapshot);
+    if (rc != 0) {
+        history_err(err, errcap, "cannot insert apply history snapshot");
+        return -1;
+    }
+    return 0;
+}
+
+static int history_load_doc(db_pool_t *pool, int tenant_id, long long id,
+                            json_value_t **doc_out, char *err, size_t errcap) {
+    *doc_out = NULL;
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) {
+        history_err(err, errcap, "DB unavailable");
+        return -1;
+    }
+    /*
+     * Snapshots can hold tens of thousands of set elements, well beyond the
+     * 64 KiB column buffer used by the prepared-statement JSON helper. Both
+     * values are integers, so a direct query is safe and returns the whole
+     * JSON document. A snapshot is missing when no row or no value matches.
+     */
+    char sql[160];
+    snprintf(sql, sizeof(sql),
+             "SELECT snapshot FROM firewall_apply_history "
+             "WHERE id=%lld AND tenant_id=%d",
+             id, tenant_id);
+    char *text = NULL;
+    int rc = mysql_query(conn, sql);
+    if (rc == 0) {
+        MYSQL_RES *res = mysql_store_result(conn);
+        if (res) {
+            MYSQL_ROW row = mysql_fetch_row(res);
+            if (row && row[0]) text = strdup(row[0]);
+            mysql_free_result(res);
+        }
+    }
+    db_pool_release(pool, conn);
+    if (!text) {
+        history_err(err, errcap, "apply history snapshot not found");
+        return -1;
+    }
+    char *perr = NULL;
+    json_value_t *doc = json_parse(text, strlen(text), &perr);
+    free(perr);
+    free(text);
+    if (!doc || doc->type != JSON_OBJECT) {
+        json_free(doc);
+        history_err(err, errcap, "stored apply snapshot is not a valid document");
+        return -1;
+    }
+    *doc_out = doc;
+    return 0;
+}
+
+int nft_apply_history_latest(db_pool_t *pool, int tenant_id,
+                             long long *history_id, json_value_t **doc_out,
+                             char *err, size_t errcap) {
+    if (history_id) *history_id = 0;
+    if (doc_out) *doc_out = NULL;
+    if (err && errcap) err[0] = '\0';
+    if (!pool || !history_id || !doc_out) return -1;
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) {
+        history_err(err, errcap, "DB unavailable");
+        return -1;
+    }
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT id FROM firewall_apply_history WHERE tenant_id=? "
+        "ORDER BY id DESC LIMIT 1");
+    json_value_t *row = NULL;
+    int rc = stmt ? db_stmt_query_single(stmt, &row, 1, &tenant_id) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0 || !row || row->type != JSON_OBJECT) {
+        json_free(row);
+        history_err(err, errcap, "no apply history snapshot");
+        return -1;
+    }
+    long long id = strtoll(json_get_string(row, "id", "0"), NULL, 10);
+    json_free(row);
+    if (id <= 0) {
+        history_err(err, errcap, "invalid apply history id");
+        return -1;
+    }
+    if (history_load_doc(pool, tenant_id, id, doc_out, err, errcap) != 0) return -1;
+    *history_id = id;
+    return 0;
+}
+
+/*
+ * Resolve a rollback target. history_id > 0 selects that snapshot directly;
+ * 0 selects the snapshot preceding the most recent apply/rollback entry.
+ */
+int nft_apply_history_target(db_pool_t *pool, int tenant_id, long long history_id,
+                             long long *resolved_id, json_value_t **doc_out,
+                             char *err, size_t errcap) {
+    if (resolved_id) *resolved_id = 0;
+    if (doc_out) *doc_out = NULL;
+    if (err && errcap) err[0] = '\0';
+    if (!pool || !resolved_id || !doc_out) return -1;
+    if (history_id > 0) {
+        if (history_load_doc(pool, tenant_id, history_id, doc_out, err, errcap) != 0)
+            return -1;
+        *resolved_id = history_id;
+        return 0;
+    }
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) {
+        history_err(err, errcap, "DB unavailable");
+        return -1;
+    }
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT id FROM firewall_apply_history WHERE tenant_id=? "
+        "ORDER BY id DESC LIMIT 2");
+    json_value_t *rows = NULL;
+    int rc = stmt ? db_stmt_query(stmt, &rows, 1, &tenant_id) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0 || !rows || rows->type != JSON_ARRAY) {
+        json_free(rows);
+        history_err(err, errcap, "cannot query apply history");
+        return -1;
+    }
+    if (rows->data.array.count < 2) {
+        json_free(rows);
+        history_err(err, errcap, "no previous apply snapshot available");
+        return -1;
+    }
+    json_value_t *prev = rows->data.array.items[1];
+    long long id = strtoll(json_get_string(prev, "id", "0"), NULL, 10);
+    json_free(rows);
+    if (id <= 0) {
+        history_err(err, errcap, "invalid apply history id");
+        return -1;
+    }
+    if (history_load_doc(pool, tenant_id, id, doc_out, err, errcap) != 0) return -1;
+    *resolved_id = id;
+    return 0;
 }

@@ -136,24 +136,48 @@ Example:
 | GET | `/export` | — (`?format=nft` returns the nft script instead of JSON) |
 | POST | `/import` | export document, optionally `{"replace": true}` |
 
-The JSON export contains `{version, tenant_id, tables:[{family,name,chains:[{name,type,hook,priority,policy,rules:[{index,expr,expr_raw,comment}]}]}]}`.
-Import validates the whole document first (names, families, chain attributes, every
-rule must render), then applies it in a single DB transaction; `replace: true`
-deletes the tenant's tables first. Response:
-`{"success":true,"replaced":bool,"tables":N,"chains":N,"rules":N}`.
+The JSON export contains
+`{version, tenant_id, tables:[{family,name,sets:[{name,type,flags,timeout,revision,elements:[{value,timeout}]}],chains:[{name,type,hook,priority,policy,rules:[{index,expr,expr_raw,comment}]}]}]}`.
+Import validates the whole document first (names, families, set types/flags/
+elements, chain attributes, every rule must render), then applies it in a
+single DB transaction; `replace: true` deletes the tenant's tables first.
+Imported sets upsert by name, store a new immutable revision snapshot in
+`nft_set_revisions`, and record `created_by`. Response:
+`{"success":true,"replaced":bool,"tables":N,"chains":N,"rules":N,"sets":N}`.
 
-### Apply / backup / restore
+### Apply / backup / restore / rollback
 
 | Method | Path | Body |
 |--------|------|------|
 | POST | `/apply` | `{"dry_run": true}` |
+| GET | `/apply-history` | — |
+| POST | `/rollback` | `{}` or `{"history_id": N}` |
 | POST | `/backup` | `{"file":"/var/lib/nftmc/backup.nft"}` |
 | POST | `/restore` | `{"file":"/var/lib/nftmc/backup.nft"}` |
 
 `/apply` always validates with `nft -c -f` first; on failure it returns `400`
-with the nft error and stores it in `nft_rules.render_error`. A successful
-apply replaces each managed table atomically (idempotent). Backup/restore
-paths must be under `/var/lib/nftmc/`.
+with the nft error and stores it in `nft_rules.render_error` or
+`nft_sets.render_error` for the offending rule/set line. A successful apply
+replaces each managed tables atomically (idempotent) and records a snapshot of
+the applied configuration in `firewall_apply_history` (`apply_history_id`).
+Every apply response includes `set_diffs`: named-set changes relative to the
+most recent history snapshot, each with `family`, `table`, `set`,
+`change` (`added`/`removed`/`updated`), `definition_changed`,
+`added`/`removed`/`changed` element counts and the incremental reconciliation
+`script` (`add element ...` / `delete element ...` commands). With
+`{"dry_run":true}` the response additionally includes the rendered `script`
+and nothing is applied or recorded.
+
+`GET /apply-history` lists up to 100 tenant snapshots (newest first) with
+`id`, `checksum`, `created_by`, `username` and `created_at`.
+`POST /rollback` restores a snapshot: `history_id` selects one explicitly,
+otherwise the snapshot preceding the most recent history entry is used. The
+snapshot is imported (replacing tenant config), validated with `nft -c -f` and
+applied atomically; if validation or apply fails the previous database state
+is restored and the call returns `400`/`500` with `restored_db`. On success a
+new history snapshot records the rollback. Rollback is gateable via the
+`firewall.rollback` approval action. Backup/restore paths must be under
+`/var/lib/nftmc/`.
 
 ## Users (admin only)
 
@@ -371,7 +395,7 @@ and readable by eligible approvers.
 Only actions with a matching enabled policy are guarded. `required_approvals`
 is 1-5: each approver may vote once, and the request is approved when enough
 distinct approvers have approved. Recommended actions:
-`firewall.apply`, `firewall.restore`, `cluster.server.delete`,
+`firewall.apply`, `firewall.rollback`, `firewall.restore`, `cluster.server.delete`,
 `cluster.server.promote`, `rollout.start`, `rollout.advance`, `users.update`,
 `replication.promote`.
 

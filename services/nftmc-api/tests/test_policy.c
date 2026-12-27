@@ -65,6 +65,21 @@ int main(void) {
         "\"chains\":[{\"name\":\"input\",\"type\":\"bogus\"}]}]}");
     check(policy_template_validate("firewall_baseline", badtree, err, sizeof(err)) != 0,
           "invalid chain type rejected");
+    json_value_t *setdoc = parse(
+        "{\"version\":1,\"tables\":[{\"family\":\"inet\",\"name\":\"filter\","
+        "\"sets\":[{\"name\":\"blocked4\",\"type\":\"ipv4_addr\",\"flags\":\"interval\","
+        "\"elements\":[{\"value\":\"192.0.2.0/24\"}]}],"
+        "\"chains\":[{\"name\":\"input\",\"type\":\"filter\",\"hook\":\"input\","
+        "\"rules\":[{\"expr\":{\"statements\":[{\"type\":\"match\",\"left\":\"ip saddr\","
+        "\"op\":\"in\",\"right\":{\"@set\":\"blocked4\"}},{\"type\":\"drop\"}]}}]}]}]}");
+    check(policy_template_validate("firewall_baseline", setdoc, err, sizeof(err)) == 0,
+          "baseline with named set accepted");
+    json_value_t *badsetdoc = parse(
+        "{\"version\":1,\"tables\":[{\"family\":\"inet\",\"name\":\"filter\","
+        "\"sets\":[{\"name\":\"blocked4\",\"type\":\"ipv4_addr\",\"flags\":\"interval\","
+        "\"elements\":[{\"value\":\"192.0.2.0/24\"},{\"value\":\"192.0.2.0/24\"}]}]}]}");
+    check(policy_template_validate("firewall_baseline", badsetdoc, err, sizeof(err)) != 0,
+          "baseline with duplicate set elements rejected");
 
     json_value_t *apply_doc = parse("{\"apply\":true}");
     check(policy_template_validate("firewall_apply", apply_doc, err, sizeof(err)) == 0,

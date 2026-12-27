@@ -21,4 +21,23 @@ int firewall_register_transfer_routes(http_server_t *srv, db_pool_t *pool);
  */
 int transfer_validate_document(json_value_t *doc, char *err, size_t errcap);
 
+/*
+ * Export the tenant firewall configuration as a version 1 document
+ * (tables with named sets, chains and rules). On success *doc_out receives a
+ * newly allocated JSON object. Returns 0 on success, -1 on error.
+ */
+int transfer_export_tenant(db_pool_t *pool, int tenant_id, json_value_t **doc_out);
+
+/*
+ * Validate and import a version 1 document into the tenant's database inside
+ * one transaction. When replace is non-zero existing tables (and their
+ * chains, rules, sets and set revisions) are deleted first. created_by is
+ * recorded on set revision snapshots (0 stores NULL). Counts are optional.
+ * Returns 0 on success, -1 with a message in err on failure.
+ */
+int transfer_import_tenant(db_pool_t *pool, int tenant_id, json_value_t *doc,
+                           int replace, int created_by,
+                           int *ntables, int *nchains, int *nrules, int *nsets,
+                           char *err, size_t errcap);
+
 #endif
