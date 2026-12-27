@@ -248,7 +248,12 @@ under `/var/lib/nftmc/`.
 
 `kind` is `url`, `file` or `resolver`. URL feeds must use `https://`, resolve
 to a public address (SSRF guard) and never follow redirects; file feeds are
-confined to `/var/lib/nftmc/`. `set_type` is `ipv4_addr` or `ipv6_addr`;
+confined to `/var/lib/nftmc/`. Resolver feeds take one or more comma/
+whitespace-separated domains, resolve them at fetch time and keep only public
+addresses of the feed's `set_type` family; they are labelled `trust:"domain"`
+(lower-trust than direct IP feeds because shared/CDN hosts can over-block).
+Re-resolution frequency is the feed's `refresh_seconds`; DNS TTLs are not
+imported as per-element timeouts. `set_type` is `ipv4_addr` or `ipv6_addr`;
 `trust` is `ip` or `domain` (domain-resolved feeds are labelled lower-trust).
 `refresh_seconds` 60..86400, `timeout_seconds` 1..300, `max_elements`
 1..65536. `auth_username`/`auth_password` support basic-auth feeds; the

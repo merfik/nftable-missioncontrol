@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   immutable `threat_feed_revisions` snapshots that keep the last good revision
   on fetch failure, and tenant `threat_feed_allowlists` for never-block
   protection. `install.sh` runs the migration.
+- Domain resolver feeds (`kind:"resolver"`): fetch-time DNS resolution of one
+  or more domains, filtered to public addresses of the feed's IP family and
+  labelled lower-trust; re-resolution driven by `refresh_seconds`.
 - Tenant never-block allowlist CRUD (`/feeds/allowlists`): feed fetches drop
   elements overlapping the built-in ranges plus tenant-configured CIDRs.
 - Threat-intel feed rollout apply (`POST /feeds/{id}/apply`): builds a

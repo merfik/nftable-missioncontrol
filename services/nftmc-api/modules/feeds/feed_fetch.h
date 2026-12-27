@@ -13,8 +13,9 @@
 #define FEED_FILE_PREFIX "/var/lib/nftmc/"
 
 typedef struct {
-    const char *kind;          /* "url" or "file" */
-    const char *source;        /* URL (kind=url) or file path (kind=file) */
+    const char *kind;          /* "url", "file" or "resolver" */
+    const char *source;        /* URL, file path or resolver domain list */
+    const char *set_type;      /* ipv4_addr / ipv6_addr (resolver family filter) */
     const char *auth_username; /* optional basic-auth user */
     const char *auth_password; /* optional basic-auth password */
     const char *etag;          /* optional If-None-Match value */

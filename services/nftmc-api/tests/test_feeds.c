@@ -235,8 +235,23 @@ int main(void) {
                                    err, sizeof(err)) == -1, "file traversal rejected");
         check(feed_source_validate("resolver", "example.com",
                                    err, sizeof(err)) == 0, "resolver domain valid");
+        check(feed_source_validate("resolver", "example.com, test.org",
+                                   err, sizeof(err)) == 0, "resolver multi-domain valid");
         check(feed_source_validate("resolver", "bad domain!",
                                    err, sizeof(err)) == -1, "resolver domain rejected");
+        check(feed_source_validate("resolver", "",
+                                   err, sizeof(err)) == -1, "resolver empty rejected");
+
+        char domains[8][128];
+        check(feed_parse_domains("example.com, test.net\nother.org", domains, 8,
+                                 err, sizeof(err)) == 3 &&
+              strcmp(domains[0], "example.com") == 0 &&
+              strcmp(domains[1], "test.net") == 0 &&
+              strcmp(domains[2], "other.org") == 0, "parse domains splits tokens");
+        check(feed_parse_domains("", domains, 8, err, sizeof(err)) == -1,
+              "parse domains empty rejected");
+        check(feed_parse_domains("bad name!", domains, 8, err, sizeof(err)) == -1,
+              "parse domains invalid char rejected");
         check(feed_source_validate("unknown", "x", err, sizeof(err)) == -1,
               "unknown kind rejected");
 
@@ -255,11 +270,7 @@ int main(void) {
         check(feed_fetch(&fo, &fr, err, sizeof(err)) == -1,
               "non-public URL fetch rejected");
 
-        /* Resolver kind is not fetched directly. */
-        fo.kind = "resolver";
-        fo.source = "example.com";
-        check(feed_fetch(&fo, &fr, err, sizeof(err)) == -1,
-              "resolver fetch deferred");
+        /* Resolver fetching requires live DNS; covered by the live lab test. */
     }
 
     printf("%d checks, %d failures\n", checks, failures);
