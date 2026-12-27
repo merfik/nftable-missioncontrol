@@ -139,7 +139,8 @@ for migration in \
     migrate_v7_groups_policies.sql \
     migrate_v8_rbac_approvals.sql \
     migrate_v9_alerts.sql \
-    migrate_v10_approval_votes.sql; do
+    migrate_v10_approval_votes.sql \
+    migrate_v11_named_sets.sql; do
     if ! mariadb -u root nftmc < "$SCRIPT_DIR/$migration" 2>"$MIG_LOG"; then
         log_error "Migration $migration failed:"
         cat "$MIG_LOG" >&2 || true
