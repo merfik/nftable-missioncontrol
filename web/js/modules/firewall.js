@@ -4,6 +4,27 @@ import { ui } from '../lib/ui.js';
 
 const esc = ui.escapeHtml;
 
+function parseElementLines(text) {
+  const elements = [];
+  for (const rawLine of String(text || '').split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split(/\s+/);
+    const element = { value: parts[0] };
+    if (parts.length > 1) {
+      let timeoutRaw = null;
+      if (parts.length === 2 && parts[1].startsWith('timeout=')) timeoutRaw = parts[1].slice(8);
+      else if (parts.length === 3 && parts[1] === 'timeout') timeoutRaw = parts[2];
+      if (timeoutRaw === null) return { elements, error: `Invalid element line: ${line}` };
+      timeoutRaw = timeoutRaw.replace(/s$/, '');
+      if (!/^\d+$/.test(timeoutRaw)) return { elements, error: `Invalid timeout in line: ${line}` };
+      element.timeout = parseInt(timeoutRaw, 10);
+    }
+    elements.push(element);
+  }
+  return { elements, error: null };
+}
+
 function exprPreview(expr) {
   if (expr === null || expr === undefined) return '-';
   let text = typeof expr === 'string' ? expr : JSON.stringify(expr);
@@ -34,6 +55,15 @@ export class FirewallModule {
           </div>
           <div class="card-body" id="chains-list"></div>
         </div>
+        <div id="sets-container" class="hidden">
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">Named Sets <span id="sets-table-name"></span></h3>
+              <button class="btn btn-primary" id="add-set">Add Set</button>
+            </div>
+            <div class="card-body" id="sets-list"></div>
+          </div>
+        </div>
         <div id="rules-container" class="hidden">
           <div class="card">
             <div class="card-header">
@@ -62,6 +92,7 @@ export class FirewallModule {
     document.getElementById('add-table').onclick = () => this.showTableModal();
     document.getElementById('add-chain').onclick = () => this.showChainModal();
     document.getElementById('add-rule').onclick = () => this.showRuleModal();
+    document.getElementById('add-set').onclick = () => this.showSetModal();
     document.getElementById('dry-run').onclick = () => this.apply(true);
     document.getElementById('apply-btn').onclick = () => this.apply(false);
     document.getElementById('backup-btn').onclick = () => this.backup();
@@ -93,7 +124,10 @@ export class FirewallModule {
     try {
       const table = await this.api.tables.get(tableId);
       document.getElementById('table-name').textContent = ` / ${table.family} ${table.name}`;
+      document.getElementById('sets-table-name').textContent = ` / ${table.family} ${table.name}`;
       document.getElementById('chains-container').classList.remove('hidden');
+      document.getElementById('sets-container').classList.remove('hidden');
+      await this.loadSets(tableId);
       const chains = await this.api.chains.list(tableId);
       const el = document.getElementById('chains-list');
       el.innerHTML = ui.createTable(
@@ -111,6 +145,196 @@ export class FirewallModule {
     } catch (e) { ui.toast(e.message, 'danger'); }
   }
   
+  async loadSets(tableId) {
+    const el = document.getElementById('sets-list');
+    if (!el) return;
+    try {
+      const sets = await this.api.sets.list(tableId);
+      el.innerHTML = ui.createTable(
+        ['Name', 'Type', 'Flags', 'Timeout', 'Elements', 'Rev', 'Actions'],
+        sets,
+        s => `<td>${esc(s.name)}${s.render_error ? ` ${ui.badge('render error', 'danger')}` : ''}</td>
+          <td><code>${esc(s.type)}</code></td>
+          <td>${esc(s.flags || '-')}</td>
+          <td>${s.timeout ? `${esc(s.timeout)}s` : '-'}</td>
+          <td>${esc(s.element_count ?? 0)}</td>
+          <td>${esc(s.revision ?? 1)}</td>
+          <td><button class="btn-ghost-sm" data-action="view-elements" data-id="${esc(s.id)}">Elements</button>
+              <button class="btn-ghost-sm" data-action="edit-set" data-id="${esc(s.id)}">Edit</button>
+              <button class="btn-ghost-sm btn-danger" data-action="delete-set" data-id="${esc(s.id)}" data-name="${esc(s.name)}">Delete</button></td>`
+      );
+      el.querySelectorAll('[data-action="view-elements"]').forEach(b =>
+        b.onclick = () => this.openElementsModal(b.dataset.id));
+      el.querySelectorAll('[data-action="edit-set"]').forEach(b =>
+        b.onclick = () => this.showSetModal(b.dataset.id));
+      el.querySelectorAll('[data-action="delete-set"]').forEach(b =>
+        b.onclick = () => this.deleteSet(b.dataset.id, b.dataset.name));
+    } catch (e) { ui.toast(e.message, 'danger'); }
+  }
+
+  async deleteSet(id, name) {
+    if (!confirm(`Delete set ${name || id}?`)) return;
+    try {
+      await this.api.sets.delete(id);
+      await this.loadSets(this.selectedTable);
+    } catch (e) { ui.toast(e.message, 'danger'); }
+  }
+
+  async showSetModal(existing = null) {
+    if (!this.selectedTable) return ui.toast('Select a table first', 'warning');
+    let set = existing;
+    if (typeof set === 'number' || typeof set === 'string') {
+      try { set = await this.api.sets.get(set); }
+      catch (e) { return ui.toast(e.message, 'danger'); }
+    }
+    const isEdit = !!set;
+    const flags = String(set?.flags || '').split(',').filter(Boolean);
+    const types = ['ipv4_addr', 'ipv6_addr', 'inet_service', 'inet_proto', 'ether_addr'];
+    const html = `
+      <div class="form-group"><label>Name</label><input id="set-name-input" value="${esc(set?.name || '')}" placeholder="blocked4"></div>
+      <div class="form-group"><label>Type</label>
+        <select id="set-type-input">${types.map(t => `<option value="${t}" ${set?.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+      <div class="form-group"><label>Flags</label>
+        <label style="display:flex; gap: var(--sp-2); align-items:center;"><input type="checkbox" id="set-flag-interval" style="width:auto;" ${flags.includes('interval') ? 'checked' : ''}> interval</label>
+        <label style="display:flex; gap: var(--sp-2); align-items:center;"><input type="checkbox" id="set-flag-timeout" style="width:auto;" ${flags.includes('timeout') ? 'checked' : ''}> timeout</label>
+      </div>
+      <div class="form-group"><label>Default timeout (seconds)</label><input type="number" min="1" id="set-timeout-input" value="${set?.timeout ?? ''}" placeholder="optional"></div>
+      ${isEdit ? '<p class="term-hint">Elements are managed from the Elements button.</p>' : `
+      <div class="form-group"><label>Elements (one per line, optional timeout)</label>
+        <textarea id="set-elements-input" placeholder="10.0.0.1&#10;10.0.0.2 timeout=300"></textarea>
+        <p class="term-hint">Syntax: value or "value timeout=SECONDS". Ranges/CIDRs need the interval flag.</p>
+      </div>`}
+    `;
+    const modal = ui.showModal(ui.modal(isEdit ? 'Edit Set' : 'Add Set', html,
+      `<button class="btn btn-primary" id="save-set">${isEdit ? 'Save' : 'Create'}</button>`));
+    modal.querySelector('#save-set').onclick = async () => {
+      const name = modal.querySelector('#set-name-input').value.trim();
+      const type = modal.querySelector('#set-type-input').value;
+      const flagList = [];
+      if (modal.querySelector('#set-flag-interval').checked) flagList.push('interval');
+      if (modal.querySelector('#set-flag-timeout').checked) flagList.push('timeout');
+      const timeoutRaw = modal.querySelector('#set-timeout-input').value.trim();
+      let timeout = null;
+      if (timeoutRaw !== '') {
+        const t = Number(timeoutRaw);
+        if (!Number.isInteger(t)) return ui.toast('Timeout must be a whole number of seconds', 'warning');
+        timeout = t;
+      }
+      if (!name) return ui.toast('Name required', 'warning');
+      const data = { name, type, flags: flagList, timeout };
+      if (!isEdit) {
+        const parsed = parseElementLines(modal.querySelector('#set-elements-input').value);
+        if (parsed.error) return ui.toast(parsed.error, 'warning');
+        data.elements = parsed.elements;
+      }
+      try {
+        if (isEdit) await this.api.sets.update(set.id, data);
+        else await this.api.sets.create(this.selectedTable, data);
+        modal.remove();
+        await this.loadSets(this.selectedTable);
+      } catch (e) { ui.toast(e.message, 'danger'); }
+    };
+  }
+
+  openElementsModal(setId) {
+    const modal = ui.showModal(ui.modal('Set Elements',
+      '<div id="set-elements-body"><div class="empty">Loading…</div></div>',
+      '<button class="btn btn-ghost-sm" id="close-elements-modal">Close</button>'));
+    modal.querySelector('#close-elements-modal').onclick = () => modal.remove();
+    this.refreshElementsModal(modal, setId);
+  }
+
+  async refreshElementsModal(modal, setId) {
+    const body = modal.querySelector('#set-elements-body');
+    if (!body) return;
+    let set;
+    try { set = await this.api.sets.get(setId); }
+    catch (e) { body.innerHTML = `<p class="text-danger">${esc(e.message)}</p>`; return; }
+    const hasTimeoutFlag = String(set.flags || '').split(',').includes('timeout');
+    const elements = set.elements || [];
+    const tableHtml = ui.createTable(
+      ['Value', 'Timeout', 'Actions'],
+      elements,
+      e => `<td class="code">${esc(e.value)}</td>
+        <td>${e.timeout ? `${esc(e.timeout)}s` : (set.timeout ? `default (${esc(set.timeout)}s)` : '-')}</td>
+        <td><button class="btn-ghost-sm" data-action="edit-element" data-id="${esc(e.id)}">Edit</button>
+            <button class="btn-ghost-sm btn-danger" data-action="delete-element" data-id="${esc(e.id)}">Delete</button></td>`
+    );
+    body.innerHTML = `
+      <p class="term-hint">
+        Type <code>${esc(set.type)}</code> · Flags <code>${esc(set.flags || 'none')}</code> ·
+        Default timeout <code>${set.timeout ? `${esc(set.timeout)}s` : 'none'}</code> · Revision <code>${esc(set.revision)}</code>
+      </p>
+      ${set.render_error ? `<p class="text-danger">Render error: ${esc(set.render_error)}</p>` : ''}
+      <div class="form-group">
+        <label>Add elements (one per line)</label>
+        <textarea id="elements-add-input" rows="3" placeholder="10.0.0.1&#10;10.0.0.2 timeout=300"></textarea>
+      </div>
+      <button class="btn btn-primary" id="add-elements-btn">Add Elements</button>
+      <div style="margin-top: var(--sp-4);">${tableHtml}</div>
+    `;
+    const modalTitle = modal.querySelector('.modal-title');
+    if (modalTitle) modalTitle.textContent = `Set: ${set.name}`;
+    body.querySelector('#add-elements-btn').onclick = async () => {
+      const parsed = parseElementLines(body.querySelector('#elements-add-input').value);
+      if (parsed.error) return ui.toast(parsed.error, 'warning');
+      if (!parsed.elements.length) return ui.toast('Enter at least one element', 'warning');
+      try {
+        const res = await this.api.sets.addElements(setId, parsed.elements);
+        ui.toast(`Added ${res.added ?? parsed.elements.length} element(s)`, 'success');
+        await this.refreshElementsModal(modal, setId);
+        await this.loadSets(this.selectedTable);
+      } catch (e) { ui.toast(e.message, 'danger'); }
+    };
+    body.querySelectorAll('[data-action="edit-element"]').forEach(b => {
+      b.onclick = () => {
+        const elem = elements.find(e => String(e.id) === String(b.dataset.id));
+        if (elem) this.showElementModal(set, elem, modal);
+      };
+    });
+    body.querySelectorAll('[data-action="delete-element"]').forEach(b => {
+      b.onclick = async () => {
+        if (!confirm('Delete element?')) return;
+        try {
+          await this.api.sets.removeElement(setId, b.dataset.id);
+          await this.refreshElementsModal(modal, setId);
+          await this.loadSets(this.selectedTable);
+        } catch (e) { ui.toast(e.message, 'danger'); }
+      };
+    });
+  }
+
+  showElementModal(set, elem, parentModal) {
+    const hasTimeoutFlag = String(set.flags || '').split(',').includes('timeout');
+    const html = `
+      <div class="form-group"><label>Value</label><input id="element-value-input" value="${esc(elem.value)}"></div>
+      ${hasTimeoutFlag ? `<div class="form-group"><label>Element timeout (seconds)</label>
+        <input type="number" min="1" id="element-timeout-input" value="${elem.timeout ?? ''}" placeholder="${set.timeout ? `default (${esc(set.timeout)}s)` : 'none'}"></div>` : ''}
+    `;
+    const modal = ui.showModal(ui.modal('Edit Element', html,
+      '<button class="btn btn-primary" id="save-element">Save</button>'));
+    modal.querySelector('#save-element').onclick = async () => {
+      const value = modal.querySelector('#element-value-input').value.trim();
+      if (!value) return ui.toast('Value required', 'warning');
+      const data = { value };
+      if (hasTimeoutFlag) {
+        const raw = modal.querySelector('#element-timeout-input').value.trim();
+        if (raw === '') data.timeout = null;
+        else {
+          const t = Number(raw);
+          if (!Number.isInteger(t)) return ui.toast('Timeout must be a whole number of seconds', 'warning');
+          data.timeout = t;
+        }
+      }
+      try {
+        await this.api.sets.updateElement(set.id, elem.id, data);
+        modal.remove();
+        await this.refreshElementsModal(parentModal, set.id);
+        await this.loadSets(this.selectedTable);
+      } catch (e) { ui.toast(e.message, 'danger'); }
+    };
+  }
+
   async loadRules(chainId) {
     this.selectedChain = chainId;
     try {
@@ -332,7 +556,22 @@ export class FirewallModule {
   async deleteChain(id) { if (confirm('Delete chain?')) { try { await this.api.chains.delete(id); await this.loadChains(this.selectedTable); } catch (e) { ui.toast(e.message, 'danger'); } } }
   async deleteRule(id) { if (confirm('Delete rule?')) { try { await this.api.rules.delete(id); await this.loadRules(this.selectedChain); } catch (e) { ui.toast(e.message, 'danger'); } } }
   
-  async apply(dryRun) { try { await this.api.firewall.apply(dryRun); ui.toast(dryRun ? 'Dry run passed' : 'Applied', 'success'); } catch (e) { ui.toast(e.message, 'danger'); } }
+  async apply(dryRun) {
+    try {
+      const result = await this.api.firewall.apply(dryRun);
+      if (dryRun) {
+        const diffs = result.set_diffs || [];
+        const body = (diffs.length
+            ? `<h4>Named set changes</h4><pre class="code" style="max-height: 30vh; overflow: auto;">${esc(JSON.stringify(diffs, null, 2))}</pre>`
+            : '') +
+          `<h4>Rendered script</h4><pre class="code" style="max-height: 50vh; overflow: auto;">${esc(result.script || '')}</pre>`;
+        ui.showModal(ui.modal('Dry Run', body));
+      } else {
+        const n = (result.set_diffs || []).length;
+        ui.toast(n ? `Applied (${n} set change${n === 1 ? '' : 's'})` : 'Applied', 'success');
+      }
+    } catch (e) { ui.toast(e.message, 'danger'); }
+  }
   async backup() { try { await this.api.firewall.backup('/var/lib/nftmc/backup.nft'); ui.toast('Backup saved', 'success'); } catch (e) { ui.toast(e.message, 'danger'); } }
   async restore() { if (confirm('Restore from backup?')) { try { await this.api.firewall.restore('/var/lib/nftmc/backup.nft'); ui.toast('Restored', 'success'); } catch (e) { ui.toast(e.message, 'danger'); } } }
   

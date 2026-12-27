@@ -41,6 +41,8 @@ int main(void) {
     check(rbac_allowed("viewer", "DELETE", "/api/v1/firewall/rules/1") == 0, "viewer DELETE denied");
     check(rbac_allowed("operator", "POST", "/api/v1/firewall/tables") == 1, "operator firewall create allowed");
     check(rbac_allowed("operator", "POST", "/api/v1/firewall/apply") == 1, "operator apply allowed");
+    check(rbac_allowed("operator", "POST", "/api/v1/firewall/sets/1/elements") == 1, "operator set element create allowed");
+    check(rbac_allowed("viewer", "PUT", "/api/v1/firewall/sets/1") == 0, "viewer set update denied");
     check(rbac_allowed("operator", "POST", "/api/v1/auth/logout") == 1, "operator logout allowed");
     check(rbac_allowed("operator", "POST", "/api/v1/users") == 0, "operator user management denied");
     check(rbac_allowed("admin", "POST", "/api/v1/users") == 1, "admin user management allowed");
@@ -140,6 +142,10 @@ int main(void) {
     expect_describe("POST", "/api/v1/firewall/tables/3/chains", "create", "chain", "3");
     expect_describe("PUT", "/api/v1/firewall/rules/5", "update", "rule", "5");
     expect_describe("DELETE", "/api/v1/firewall/chains/2", "delete", "chain", "2");
+    expect_describe("POST", "/api/v1/firewall/tables/3/sets", "create", "set", "3");
+    expect_describe("PUT", "/api/v1/firewall/sets/4", "update", "set", "4");
+    expect_describe("POST", "/api/v1/firewall/sets/4/elements", "create", "set_element", "4");
+    expect_describe("DELETE", "/api/v1/firewall/sets/4/elements/9", "delete", "set_element", "9");
     expect_describe("POST", "/api/v1/firewall/apply", "apply", "firewall", "");
     expect_describe("POST", "/api/v1/firewall/backup", "backup", "firewall", "");
     expect_describe("POST", "/api/v1/firewall/import", "import", "firewall", "");

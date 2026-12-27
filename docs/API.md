@@ -129,6 +129,47 @@ Example:
 ],"comment":"web + ssh"}
 ```
 
+### Named sets
+
+| Method | Path | Body |
+|--------|------|------|
+| GET | `/tables/{table_id}/sets` | — |
+| POST | `/tables/{table_id}/sets` | `{"name","type","flags","timeout","elements"}` |
+| GET | `/sets/{id}` | — (includes `elements`) |
+| PUT | `/sets/{id}` | partial definition patch |
+| DELETE | `/sets/{id}` | — |
+| GET | `/sets/{set_id}/elements` | — |
+| POST | `/sets/{set_id}/elements` | `{"value","timeout"}` or `{"elements":[...]}` |
+| PUT | `/sets/{set_id}/elements/{element_id}` | `{"value","timeout"}` |
+| DELETE | `/sets/{set_id}/elements/{element_id}` | — |
+
+`type` is one of `ipv4_addr`, `ipv6_addr`, `inet_service`, `inet_proto`,
+`ether_addr`. `flags` accepts an array or comma-separated string
+(`interval`, `timeout`); `timeout` is the optional default timeout in seconds
+(1..31536000). `elements` is an array of `{"value":"10.0.0.1","timeout":300}`
+objects (per-element timeouts require the `timeout` flag; `timeout` may be
+omitted or `null`). Definitions are validated and canonicalized exactly like
+imports (rejecting duplicates after normalization, overlapping `interval`
+ranges, more than 65536 elements and values over 127 bytes; set names reject
+nft reserved keywords). List entries contain `id`, `table_id`, `name`, `type`,
+`flags`, `timeout`, `revision`, `render_error`, `element_count`, `created_at`,
+`updated_at`; `GET /sets/{id}` adds `elements` (each with a row `id` for the
+element endpoints).
+
+Create returns `201 {"id","revision","element_count"}`; set update returns
+`{"id","revision","element_count"}` and merges only provided fields (`name`,
+`type`, `flags`, `timeout`, `elements`; explicit `null` clears flags/timeout/
+elements). Element add returns `201 {"revision","added"}` (the `elements` array
+form is all-or-nothing and capped at 65536 entries), element update returns
+`{"revision","element":{...}}`; deletes return `204`. Every mutation checks
+tenant ownership, validates the resulting full set, bumps `revision`, clears
+`render_error` and writes a checksummed immutable snapshot to
+`nft_set_revisions` inside the same transaction. Duplicate set names or
+elements return `409`; unknown or cross-tenant sets/tables return `404`.
+In the rule AST, `{"@set":"blocked4"}` as a match `right` value (for example
+with `op:"in"` or `"!="`) renders `@blocked4`; inline `{"set":[...]}` remains
+unchanged.
+
 ### Export / import
 
 | Method | Path | Body |

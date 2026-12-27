@@ -774,6 +774,7 @@ int firewall_register_routes(http_server_t *srv, db_pool_t *pool) {
     http_server_add_route(srv, "POST", "/api/v1/firewall/rollback", handle_rollback, pool);
     http_server_add_route(srv, "POST", "/api/v1/firewall/backup", handle_backup, pool);
     http_server_add_route(srv, "POST", "/api/v1/firewall/restore", handle_restore, pool);
+    firewall_register_set_routes(srv, pool);
     firewall_register_transfer_routes(srv, pool);
     return 0;
 }

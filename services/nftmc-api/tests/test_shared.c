@@ -111,6 +111,35 @@ int main(void) {
         free(err);
     }
 
+    /* JSON deep clone: nested mutations must not leak back to the source. */
+    {
+        char *err = NULL;
+        const char *input = "{\"a\":[1,true,null,\"x\",{\"b\":2}],\"c\":{\"d\":false}}";
+        json_value_t *src = json_parse(input, strlen(input), &err);
+        json_value_t *copy = src ? json_clone(src) : NULL;
+        check(src != NULL && copy != NULL, "json clone parses");
+        if (src && copy) {
+            json_value_t *arr = json_object_get(copy, "a");
+            json_value_t *nested = arr ? json_array_get(arr, 4) : NULL;
+            json_value_t *cobj = json_object_get(copy, "c");
+            check(nested && json_object_set(nested, "b", json_number(9)) == 0,
+                  "json clone mutate nested");
+            check(cobj && json_object_set(cobj, "d", json_bool(1)) == 0,
+                  "json clone mutate object");
+            char *orig_out = json_stringify(src, 0);
+            char *copy_out = json_stringify(copy, 0);
+            check(orig_out && strcmp(orig_out, input) == 0, "json clone source unchanged");
+            check(copy_out && strstr(copy_out, "\"b\":9") != NULL &&
+                  strstr(copy_out, "\"d\":true") != NULL, "json clone copy updated");
+            free(orig_out);
+            free(copy_out);
+        }
+        json_free(src);
+        json_free(copy);
+        free(err);
+        check(json_clone(NULL) == NULL, "json clone NULL");
+    }
+
     /* Password hashing */
     {
         char hash[256];

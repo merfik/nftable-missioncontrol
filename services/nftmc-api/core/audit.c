@@ -32,6 +32,8 @@ static const char *resource_name(const char *seg) {
     if (strcmp(seg, "tables") == 0) return "table";
     if (strcmp(seg, "chains") == 0) return "chain";
     if (strcmp(seg, "rules") == 0) return "rule";
+    if (strcmp(seg, "sets") == 0) return "set";
+    if (strcmp(seg, "elements") == 0) return "set_element";
     return NULL;
 }
 

@@ -753,6 +753,32 @@ int nft_set_validate_definition(json_value_t *def, json_value_t **out_elements,
     return 0;
 }
 
+json_value_t *nft_set_definition_merge(const json_value_t *existing,
+                                       const json_value_t *patch) {
+    if (!existing || existing->type != JSON_OBJECT) return NULL;
+    json_value_t *out = json_clone(existing);
+    if (!out) return NULL;
+    if (!patch) return out;
+    if (patch->type != JSON_OBJECT) {
+        json_free(out);
+        return NULL;
+    }
+    static const char *const fields[] = {
+        "name", "type", "flags", "timeout", "elements", NULL
+    };
+    for (int i = 0; fields[i]; i++) {
+        json_value_t *pv = json_object_get((json_value_t *)patch, fields[i]);
+        if (!pv) continue;
+        json_value_t *copy = json_clone(pv);
+        if (!copy || json_object_set(out, fields[i], copy) != 0) {
+            json_free(copy);
+            json_free(out);
+            return NULL;
+        }
+    }
+    return out;
+}
+
 /* ---------- element diff ---------- */
 
 typedef struct {

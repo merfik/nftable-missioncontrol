@@ -44,4 +44,15 @@ int transfer_import_tenant(db_pool_t *pool, int tenant_id, json_value_t *doc,
                            int *ntables, int *nchains, int *nrules, int *nsets,
                            char *err, size_t errcap);
 
+/*
+ * Record an immutable nft_set_revisions snapshot (normalized element array,
+ * timeout, flags) with a SHA-256 checksum and optional created_by user id.
+ * Runs on the caller's connection/transaction. Returns 0 on success.
+ */
+int transfer_store_set_revision(MYSQL *conn, int set_id, int revision,
+                                const char *name, const char *type,
+                                const char *flags, int timeout,
+                                const json_value_t *norm_elems,
+                                int created_by, char *err, size_t errcap);
+
 #endif

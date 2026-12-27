@@ -48,8 +48,11 @@ async function request(path, options = {}) {
     throw new Error('Unauthorized');
   }
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ message: res.statusText }));
-    const error = new Error(err.message || err.error || `HTTP ${res.status}`);
+    const text = await res.text();
+    let err = {};
+    try { err = JSON.parse(text); } catch { err = { message: text }; }
+    if (!err || typeof err !== 'object') err = { message: String(err) };
+    const error = new Error(err.message || err.error || text || res.statusText || `HTTP ${res.status}`);
     if (err.approval_id !== undefined) error.approvalId = err.approval_id;
     throw error;
   }
@@ -103,6 +106,16 @@ export const api = {
     update: (id, data) => api.put(`/firewall/rules/${id}`, data),
     delete: (id) => api.delete(`/firewall/rules/${id}`),
     render: (id) => api.get(`/firewall/rules/${id}/render`),
+  },
+  sets: {
+    list: (tableId) => api.get(`/firewall/tables/${tableId}/sets`),
+    create: (tableId, data) => api.post(`/firewall/tables/${tableId}/sets`, data),
+    get: (id) => api.get(`/firewall/sets/${id}`),
+    update: (id, data) => api.put(`/firewall/sets/${id}`, data),
+    delete: (id) => api.delete(`/firewall/sets/${id}`),
+    addElements: (setId, elements) => api.post(`/firewall/sets/${setId}/elements`, { elements }),
+    updateElement: (setId, elementId, data) => api.put(`/firewall/sets/${setId}/elements/${elementId}`, data),
+    removeElement: (setId, elementId) => api.delete(`/firewall/sets/${setId}/elements/${elementId}`),
   },
   firewall: {
     apply: (dryRun = false) => api.post('/firewall/apply', { dry_run: dryRun }),

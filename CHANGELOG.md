@@ -43,6 +43,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   previews count added/removed/changed sets and set elements after canonical
   normalization; rollout apply/rollback and `/firewall/backup`/`/restore`
   carry set definitions and elements end to end.
+- Named set CRUD API and UI: `GET/POST /firewall/tables/{table_id}/sets`,
+  `GET/PUT/DELETE /firewall/sets/{id}` and element list/add/update/delete
+  endpoints (`/firewall/sets/{id}/elements`, `/elements/{element_id}`) with
+  tenant ownership checks, transactional revision bumps, immutable
+  `nft_set_revisions` snapshots, partial-update definition merging
+  (`nft_set_definition_merge`) and audit mapping for `set`/`set_element`.
+  The firewall UI gained a Named Sets card (create/edit/delete sets, add/edit/
+  delete elements) with dry-run script and set-diff preview; API client errors
+  now preserve plain-text server messages.
 - Named-set hardening and deterministic fuzz tests (`test_set_fuzz`):
   malformed CIDR/element corpus across all set types, local overlap-interval
   rejection for IPv4/IPv6/port interval sets (adjacent ranges stay valid),

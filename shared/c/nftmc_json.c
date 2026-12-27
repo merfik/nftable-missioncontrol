@@ -105,6 +105,47 @@ json_value_t *json_array_get(json_value_t *arr, size_t idx) {
     return arr->data.array.items[idx];
 }
 
+static json_value_t *json_clone_depth(const json_value_t *v, int depth) {
+    if (!v || depth > 64) return NULL;
+    switch (v->type) {
+        case JSON_NULL: return json_null();
+        case JSON_BOOL: return json_bool(v->data.boolean);
+        case JSON_NUMBER: return json_number(v->data.number);
+        case JSON_STRING: return json_string(v->data.string);
+        case JSON_ARRAY: {
+            json_value_t *out = json_array();
+            if (!out) return NULL;
+            for (size_t i = 0; i < v->data.array.count; i++) {
+                json_value_t *item = json_clone_depth(v->data.array.items[i], depth + 1);
+                if (!item || json_array_push(out, item) != 0) {
+                    json_free(item);
+                    json_free(out);
+                    return NULL;
+                }
+            }
+            return out;
+        }
+        case JSON_OBJECT: {
+            json_value_t *out = json_object();
+            if (!out) return NULL;
+            for (size_t i = 0; i < v->data.object.count; i++) {
+                json_value_t *val = json_clone_depth(v->data.object.values[i], depth + 1);
+                if (!val || json_object_set(out, v->data.object.keys[i], val) != 0) {
+                    json_free(val);
+                    json_free(out);
+                    return NULL;
+                }
+            }
+            return out;
+        }
+    }
+    return NULL;
+}
+
+json_value_t *json_clone(const json_value_t *v) {
+    return json_clone_depth(v, 0);
+}
+
 const char *json_type_name(json_type_t t) {
     static const char *names[] = {"null","bool","number","string","array","object"};
     return names[t];

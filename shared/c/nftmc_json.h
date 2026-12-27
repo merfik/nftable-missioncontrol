@@ -38,6 +38,7 @@ struct json_value {
 
 json_value_t *json_parse(const char *input, size_t len, char **error);
 json_value_t *json_parse_file(const char *path, char **error);
+json_value_t *json_clone(const json_value_t *v);
 void json_free(json_value_t *v);
 
 json_value_t *json_null(void);
