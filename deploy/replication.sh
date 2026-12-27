@@ -32,6 +32,7 @@ SITE_AVAILABLE="/etc/nginx/sites-available/nftmc"
 SITE_ENABLED="/etc/nginx/sites-enabled/nftmc"
 DB_NAME="nftmc"
 FENCE_CONFIG="${FENCE_CONFIG:-/etc/nftmc/fence.cnf}"
+VIP_CONF="${VIP_CONF:-/etc/nftmc/vip.cnf}"
 HA_LOCK="/run/nftmc-ha.lock"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -400,9 +401,19 @@ EOF
 
 vip_control() {
     local action="$1"
-    [[ -x "${SCRIPT_DIR}/vip.sh" ]] || return 0
-    if [[ "$action" != "set-priority" && ! -f /etc/nftmc/vip.cnf ]]; then return 0; fi
-    "${SCRIPT_DIR}/vip.sh" "$@" || warn "vip.sh $action failed"
+    local vip_sh="${SCRIPT_DIR}/vip.sh"
+    if [[ ! -x "$vip_sh" ]]; then
+        # vip.sh must be co-located with this script (see AUTO-FAILOVER.md).
+        # Stay quiet for pure-replication setups, but never silently swallow a
+        # configured VIP: that would promote the database without moving the
+        # address and leave clients pointed at a dead primary.
+        if [[ -f "$VIP_CONF" ]]; then
+            warn "vip.sh not found next to replication.sh; VIP '$action' SKIPPED - co-locate deploy/vip.sh (see AUTO-FAILOVER.md)"
+        fi
+        return 0
+    fi
+    if [[ "$action" != "set-priority" && ! -f "$VIP_CONF" ]]; then return 0; fi
+    "$vip_sh" "$@" || warn "vip.sh $action failed"
 }
 
 cmd_standby() {
@@ -639,4 +650,8 @@ main() {
     esac
 }
 
-main "$@"
+# Run only when executed directly; when sourced (e.g. by the test suite) the
+# functions are exposed without invoking main.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi

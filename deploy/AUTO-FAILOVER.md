@@ -36,7 +36,7 @@ interleave.
 # 1. Place the scripts where they will run (co-located so the default
 #    FENCE_SH/REPLICATION_SH resolution works):
 sudo install -m 0755 deploy/auto-failover.sh /usr/local/bin/nftmc-auto-failover
-sudo install -m 0755 deploy/fence.sh deploy/replication.sh /opt/nftmc/bin/
+sudo install -m 0755 deploy/fence.sh deploy/replication.sh deploy/vip.sh /opt/nftmc/bin/
 
 # 2. Configuration (0600, root-owned):
 sudo install -m 0600 deploy/auto-failover.cnf.example /etc/nftmc/auto-failover.cnf
