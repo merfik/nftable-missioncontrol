@@ -269,14 +269,17 @@ promotion is always a manual, fence-verified step. See
   the node.
 - **Protocol:** JSON text frames `{"type":"input","data":"…"}` and
   `{"type":"resize","cols":80,"rows":24}` from the browser; binary frames
-  carry PTY output back. Ping/pong and close are propagated.
+  carry PTY output back. Fragmented data messages are reassembled (1 MiB
+  cap), ping/pong and close status codes are propagated, and pasted input is
+  drained to the PTY through a bounded backlog instead of blocking writes.
 - **Limits:** `terminal_max` (default 8 total) and `terminal_max_per_user`
   (default 2) are enforced with a mutex; `terminal_idle_seconds` (default 900)
   closes idle sessions.
 - **Audit:** each session opens a `terminal_sessions` row (`server_id` NULL for
   local) and updates end time, byte counters, status and close reason.
-- **Frontend:** a dependency-free ANSI screen, with paste support, reconnect
-  backoff, and a status badge (`connecting`, `connected`, `node offline`).
+- **Frontend:** a dependency-free ANSI screen, with bracketed-paste support,
+  debounced window/container resize propagation, reconnect backoff, and a
+  status badge (`connecting`, `connected`, `node offline`).
 
 ## Deployment layout
 

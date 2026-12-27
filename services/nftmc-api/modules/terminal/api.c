@@ -326,12 +326,48 @@ static void child_limits(void) {
     setrlimit(RLIMIT_CORE, &rl);
 }
 
+/* Bounded client-input backlog: pasted data is queued and drained to the PTY
+   as it becomes writable, so a multi-MB paste cannot block the relay loop or
+   be silently dropped on EAGAIN. */
+#define TERMINAL_MAX_PENDING (4 * 1024 * 1024)
+
+static int pending_append(char **buf, size_t *cap, size_t *len,
+                          const char *data, size_t n) {
+    if (!data || n == 0) return 0;
+    size_t need = *len + n;
+    if (need > TERMINAL_MAX_PENDING) return -1;
+    if (need > *cap) {
+        size_t ncap = *cap ? *cap : 4096;
+        while (ncap < need) {
+            if (ncap > TERMINAL_MAX_PENDING / 2) { ncap = TERMINAL_MAX_PENDING; break; }
+            ncap *= 2;
+        }
+        char *nbuf = realloc(*buf, ncap);
+        if (!nbuf) return -1;
+        *buf = nbuf;
+        *cap = ncap;
+    }
+    memcpy(*buf + *len, data, n);
+    *len = need;
+    return 0;
+}
+
+static int terminal_close_code(const char *reason) {
+    if (strcmp(reason, "poll error") == 0 ||
+        strcmp(reason, "pty read error") == 0 ||
+        strcmp(reason, "pty write error") == 0)
+        return 1011;
+    if (strcmp(reason, "client protocol error") == 0) return 1002;
+    if (strcmp(reason, "input backlog too large") == 0) return 1011;
+    return 1000;
+}
+
 static void handle_terminal_ws(int fd, http_request_t *req, void *ud) {
     db_pool_t *pool = ud;
     int user_id = request_user_id(req);
     if (!terminal_try_acquire(user_id)) {
         ws_send(fd, WS_OPCODE_TEXT, "terminal limit reached\n", 23);
-        ws_send(fd, WS_OPCODE_CLOSE, NULL, 0);
+        ws_send_close(fd, 1011, NULL, 0);
         close(fd);
         return;
     }
@@ -354,7 +390,7 @@ static void handle_terminal_ws(int fd, http_request_t *req, void *ud) {
     }
     if (child < 0) {
         ws_send(fd, WS_OPCODE_TEXT, "failed to start shell\n", 22);
-        ws_send(fd, WS_OPCODE_CLOSE, NULL, 0);
+        ws_send_close(fd, 1011, NULL, 0);
         close(fd);
         terminal_release(user_id);
         return;
@@ -369,6 +405,8 @@ static void handle_terminal_ws(int fd, http_request_t *req, void *ud) {
     time_t last_activity = time(NULL);
     unsigned long long bytes_in = 0, bytes_out = 0;
     const char *close_reason = "client closed";
+    char *pending = NULL;
+    size_t pending_cap = 0, pending_len = 0, pending_off = 0;
 
     for (;;) {
         int wait_ms = 60000;
@@ -380,7 +418,8 @@ static void handle_terminal_ws(int fd, http_request_t *req, void *ud) {
             if (ms < wait_ms) wait_ms = ms > 0 ? (int)ms : 1;
         }
         struct pollfd pfds[2] = {
-            { .fd = master, .events = POLLIN },
+            { .fd = master,
+              .events = POLLIN | (pending_len > pending_off ? POLLOUT : 0) },
             { .fd = fd, .events = POLLIN },
         };
         int pr = poll(pfds, 2, wait_ms);
@@ -401,7 +440,7 @@ static void handle_terminal_ws(int fd, http_request_t *req, void *ud) {
             if (n > 0) {
                 bytes_out += (unsigned long long)n;
                 last_activity = time(NULL);
-                if (ws_send(fd, WS_OPCODE_BINARY, io, (size_t)n) != 0) {
+                if (ws_send_message(fd, WS_OPCODE_BINARY, io, (size_t)n) != 0) {
                     close_reason = "client closed";
                     break;
                 }
@@ -418,50 +457,80 @@ static void handle_terminal_ws(int fd, http_request_t *req, void *ud) {
             }
         }
 
-        if (pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
-            int op = 0;
-            char msg[16385];
-            size_t mlen = 0;
-            if (ws_recv(fd, &op, msg, sizeof(msg), &mlen) != 0) {
-                close_reason = "client closed";
+        if ((pfds[0].revents & POLLOUT) && pending_len > pending_off) {
+            size_t n = pending_len - pending_off;
+            ssize_t w = write(master, pending + pending_off, n);
+            if (w > 0) {
+                bytes_in += (unsigned long long)w;
+                pending_off += (size_t)w;
+                if (pending_off == pending_len) { pending_off = pending_len = 0; }
+            } else if (w < 0 && errno != EAGAIN && errno != EINTR) {
+                close_reason = "pty write error";
                 break;
             }
-            if (op == WS_OPCODE_CLOSE) { ws_send(fd, WS_OPCODE_CLOSE, NULL, 0); break; }
-            if (op == WS_OPCODE_PING) { ws_send(fd, WS_OPCODE_PONG, msg, mlen); continue; }
-            if (op != WS_OPCODE_TEXT && op != WS_OPCODE_BINARY) continue;
+        }
 
-            char *err = NULL;
-            json_value_t *j = json_parse(msg, mlen, &err);
-            free(err);
-            if (!j) continue;
-            last_activity = time(NULL);
-            const char *type = json_get_string(j, "type", "");
-            if (strcmp(type, "input") == 0) {
-                const char *data = json_get_string(j, "data", "");
-                size_t dl = strlen(data), off = 0;
-                while (off < dl) {
-                    ssize_t w = write(master, data + off, dl - off);
-                    if (w < 0) { if (errno == EINTR) continue; break; }
-                    bytes_in += (unsigned long long)w;
-                    off += (size_t)w;
-                }
-            } else if (strcmp(type, "resize") == 0) {
-                int nc = clamp_int((int)json_get_number(j, "cols", 80), 10, 500, 80);
-                int nr = clamp_int((int)json_get_number(j, "rows", 24), 5, 300, 24);
-                struct winsize nws = { .ws_row = (unsigned short)nr, .ws_col = (unsigned short)nc };
-                if (ioctl(master, TIOCSWINSZ, &nws) == 0) kill(child, SIGWINCH);
+        if (pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+            int op = 0;
+            char *msg = NULL;
+            size_t mlen = 0;
+            int rrc = ws_recv_message(fd, &op, &msg, &mlen);
+            if (rrc != 0) {
+                close_reason = (rrc == -2) ? "client protocol error" : "client closed";
+                break;
             }
-            json_free(j);
+            int stop = 0;
+            if (op == WS_OPCODE_CLOSE) {
+                int code = 1000;
+                ws_parse_close_code(msg, mlen, &code);
+                ws_send_close(fd, code, NULL, 0);
+                stop = 1;
+            } else if (op == WS_OPCODE_PING) {
+                if (ws_send(fd, WS_OPCODE_PONG, msg, mlen) != 0) stop = 1;
+            } else if (op == WS_OPCODE_TEXT || op == WS_OPCODE_BINARY) {
+                char *err = NULL;
+                json_value_t *j = json_parse(msg, mlen, &err);
+                free(err);
+                if (j) {
+                    last_activity = time(NULL);
+                    const char *type = json_get_string(j, "type", "");
+                    if (strcmp(type, "input") == 0) {
+                        const char *data = json_get_string(j, "data", "");
+                        if (pending_append(&pending, &pending_cap, &pending_len,
+                                           data, strlen(data)) != 0) {
+                            close_reason = "input backlog too large";
+                            stop = 1;
+                        }
+                    } else if (strcmp(type, "resize") == 0) {
+                        int nc = clamp_int((int)json_get_number(j, "cols", 80), 10, 500, 80);
+                        int nr = clamp_int((int)json_get_number(j, "rows", 24), 5, 300, 24);
+                        struct winsize nws = { .ws_row = (unsigned short)nr,
+                                               .ws_col = (unsigned short)nc };
+                        if (ioctl(master, TIOCSWINSZ, &nws) == 0) kill(child, SIGWINCH);
+                    }
+                    json_free(j);
+                }
+            }
+            free(msg);
+            if (stop) break;
         }
 
         int status;
         if (waitpid(child, &status, WNOHANG) == child) { child_alive = 0; close_reason = "shell exited"; break; }
     }
 
+    free(pending);
+    /* Tell the browser why the session ended before closing the socket; a
+       client hangup already received our CLOSE echo in the loop above. */
+    if (strcmp(close_reason, "client closed") != 0)
+        ws_send_close(fd, terminal_close_code(close_reason), NULL, 0);
     terminal_session_unregister_local(track_slot);
     close_terminal(fd, master, child, child_alive);
+    int status_error = strcmp(close_reason, "poll error") == 0 ||
+                       strcmp(close_reason, "pty read error") == 0 ||
+                       strcmp(close_reason, "pty write error") == 0;
     terminal_session_close(pool, session_id, bytes_in, bytes_out,
-                           strcmp(close_reason, "pty read error") == 0 ? "error" : "closed",
+                           status_error ? "error" : "closed",
                            close_reason);
     terminal_release(user_id);
 }

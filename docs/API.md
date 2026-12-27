@@ -319,7 +319,9 @@ Server fields: `name`, `endpoint` (`https://host[:port]` only),
 **GET** `/cluster/servers/{id}/terminal?cols=80&rows=24` upgrades to a
 WebSocket and relays to the node's `/api/v1/terminal`. The browser token is
 validated by the main panel; the node sees only the cluster client
-certificate. Frame format matches the local terminal. Admin only.
+certificate. Frame format matches the local terminal: opcodes, fragmented
+messages, ping/pong and close status codes are preserved in both directions,
+and large payloads are re-fragmented above 16 KiB per frame. Admin only.
 
 ## Groups, tags and policies
 
@@ -524,9 +526,18 @@ configurable (`terminal_max`, `terminal_max_per_user`,
 `terminal_idle_seconds`). Sessions are recorded in `terminal_sessions`.
 
 - Client → server (text JSON): `{"type":"input","data":"ls\n"}`,
-  `{"type":"resize","cols":120,"rows":30}`
-- Server → client (binary frames): raw PTY output (UTF-8 stream)
-- Close reason (text frame) is sent before an idle/limit close when possible.
+  `{"type":"resize","cols":120,"rows":30}`. Data messages may be fragmented;
+  the server reassembles them up to 1 MiB. Pasted input is queued and drained
+  to the PTY as it becomes writable (bounded 4 MiB backlog), so multi-KB and
+  multi-MB pastes are not dropped.
+- Server → client (binary frames): raw PTY output (UTF-8 stream), re-fragmented
+  above 16 KiB per frame when needed.
+- The web UI enables bracketed paste mode and wraps paste payloads in
+  `ESC[200~ … ESC[201~`; resize events are debounced and sent on window and
+  container resizes.
+- CLOSE frames carry RFC 6455 status codes: 1000 normal/idle/shell exit,
+  1002 protocol error, 1008 policy rejection, 1011 internal error. The close
+  reason is also stored in `terminal_sessions.close_reason`.
 
 ## Diagnostics
 

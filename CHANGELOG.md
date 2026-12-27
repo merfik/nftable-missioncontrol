@@ -64,6 +64,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so maximum-size named set documents fit through import/export and rollouts.
 
 ### Fixed
+- Web terminal paste/ANSI hardening: WebSocket data messages are reassembled
+  (1 MiB cap with a fragment-count limit) and re-fragmented above 16 KiB per
+  frame, client input is drained to the PTY through a bounded backlog so large
+  pastes are not dropped on `EAGAIN`, CLOSE frames carry RFC 6455 status
+  codes, and session close reasons/status are recorded more accurately. The
+  UI enables bracketed paste and propagates debounced window/container
+  resizes. (`shared/c/nftmc_ws.c`, `modules/terminal/api.c`,
+  `modules/cluster/terminal_proxy.c`, `web/js/modules/terminal.js`)
 - Prepared-statement result fetching no longer truncates/fails on values over
   64 KiB: oversized columns (template payloads, rollout pre-change snapshots)
   are fetched with `mysql_stmt_fetch_column`, so policies and rollouts with
