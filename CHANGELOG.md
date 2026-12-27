@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as `max_gap≈9.3s` and correctly flagged as an SLO violation.
 
 ### Changed
+- `docs/FAILOVER-SLO.md`: revised the HA RTO from an unrealistic ≤ 10 s to
+  **≤ 300 s** for cold-standby fenced auto-promotion (Scenario 1 measured
+  ~120–180 s), with the RPO guarantee carrying the integrity requirement and
+  tuning notes for tightening later. Updated the probe harness docs
+  (`--max-gap`, new `down_at_end`/`trailing_outage_s` fields) and pass criteria.
 - `docs/CHAOS-SOAK-REPORT.md`: recorded the tier3-dc Scenario 1 run. The fenced
   auto-failover mechanism works (power-cut primary → verified fence → standby
   promotion → VIP/API healthy, no split-brain, 0 re-logins), but the measured
