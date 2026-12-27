@@ -228,6 +228,40 @@ new history snapshot records the rollback. Rollback is gateable via the
 that full script, so sets survive backup/restore. Backup/restore paths must be
 under `/var/lib/nftmc/`.
 
+## Threat-intel feeds (admin only)
+
+| Method | Path | Body |
+|--------|------|------|
+| GET | `/feeds` | — |
+| POST | `/feeds` | `{"name","kind","source","set_type","set_name","trust","enabled","refresh_seconds","timeout_seconds","max_elements","auth_username","auth_password"}` |
+| GET | `/feeds/{id}` | — |
+| PUT | `/feeds/{id}` | partial feed patch |
+| DELETE | `/feeds/{id}` | — |
+| POST | `/feeds/{id}/fetch` | `{}` |
+| GET | `/feeds/{id}/revisions` | — |
+| GET | `/feeds/{id}/revisions/{rev}` | — |
+| POST | `/feeds/{id}/rollback` | `{"revision": N}` |
+
+`kind` is `url`, `file` or `resolver`. URL feeds must use `https://`, resolve
+to a public address (SSRF guard) and never follow redirects; file feeds are
+confined to `/var/lib/nftmc/`. `set_type` is `ipv4_addr` or `ipv6_addr`;
+`trust` is `ip` or `domain` (domain-resolved feeds are labelled lower-trust).
+`refresh_seconds` 60..86400, `timeout_seconds` 1..300, `max_elements`
+1..65536. `auth_username`/`auth_password` support basic-auth feeds; the
+password is never returned by the API.
+
+`POST /feeds/{id}/fetch` downloads the feed, parses it through the pure feed
+parser (canonical IPv4/IPv6 normalization, duplicate removal, never-block
+allowlist filtering, element cap) and stores an immutable
+`threat_feed_revisions` snapshot. A fetch or parse failure records a `failed`
+revision and keeps `current_revision` on the last good revision, so rollouts
+never apply an empty or broken feed. Successful fetches return
+`{"revision","elements","accepted","duplicates","allowlisted","rejected","checksum"}`;
+`304 Not Modified` responses return `{"not_modified":true}` without a new
+revision. `POST /feeds/{id}/rollback` pins `current_revision` to an existing
+good revision. Fetches can be gated with the `feed.fetch` approval action.
+All feed endpoints are admin-only (feed configuration may embed credentials).
+
 ## Users (admin only)
 
 | Method | Path | Body |

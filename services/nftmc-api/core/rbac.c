@@ -35,6 +35,10 @@ int rbac_allowed(const char *role, const char *method, const char *path) {
     if (path_under(path, "/api/v1/alert-channels"))
         return strcmp(role, "admin") == 0;
 
+    /* Threat-intel feed configuration can embed fetch credentials: admin-only. */
+    if (path_under(path, "/api/v1/feeds"))
+        return strcmp(role, "admin") == 0;
+
     /* Host reconnaissance (services, journal, interfaces, routes, ping/ss/
        conntrack) requires operator or admin. */
     if (path_under(path, "/api/v1/system") ||
