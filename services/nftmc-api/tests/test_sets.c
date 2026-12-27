@@ -682,6 +682,88 @@ int main(void) {
     expect_doc_diff_invalid(
         "{\"tables\":[{\"family\":\"inet\",\"name\":\"filter\",\"sets\":{}}]}", NULL);
 
+    /* ---- definition merge for partial PUT updates ---- */
+    {
+        char *err = NULL;
+        const char *existing_s =
+            "{\"name\":\"blocked4\",\"type\":\"ipv4_addr\",\"flags\":\"interval\","
+            "\"timeout\":60,\"elements\":[{\"value\":\"10.0.0.1\",\"timeout\":5}]}";
+        json_value_t *existing = json_parse(existing_s, strlen(existing_s), &err);
+        check(existing != NULL, "merge parse existing");
+        free(err); err = NULL;
+        const char *patch_s = "{\"timeout\":120,\"bogus\":true}";
+        json_value_t *patch = json_parse(patch_s, strlen(patch_s), &err);
+        check(patch != NULL, "merge parse patch");
+        free(err); err = NULL;
+        json_value_t *merged = nft_set_definition_merge(existing, patch);
+        char *out = merged ? json_stringify(merged, 0) : NULL;
+        check(out && strcmp(out,
+            "{\"name\":\"blocked4\",\"type\":\"ipv4_addr\",\"flags\":\"interval\","
+            "\"timeout\":120,\"elements\":[{\"value\":\"10.0.0.1\",\"timeout\":5}]}") == 0,
+            "merge keeps omitted fields and ignores unknown keys");
+        /* merged must be independent of existing */
+        json_object_set(merged, "name", json_string("changed"));
+        char *orig_out = json_stringify(existing, 0);
+        check(orig_out && strcmp(orig_out, existing_s) == 0, "merge deep-copies existing");
+        free(orig_out);
+        free(out);
+        json_free(merged);
+        json_free(patch);
+
+        /* explicit null clears flags/timeout/elements and still validates */
+        const char *clear_s = "{\"flags\":null,\"timeout\":null,\"elements\":null}";
+        patch = json_parse(clear_s, strlen(clear_s), &err);
+        merged = nft_set_definition_merge(existing, patch);
+        char flags[NFT_SET_MAX_FLAGS_LEN + 1] = "x";
+        int timeout = -1;
+        json_value_t *elems = NULL;
+        char verr[128] = "";
+        check(merged && nft_set_validate_definition(merged, &elems, flags, sizeof(flags),
+                                                     &timeout, verr, sizeof(verr)) == 0,
+              "merge null clear validates");
+        check(strcmp(flags, "") == 0 && timeout == 0 &&
+              elems && elems->data.array.count == 0, "merge null clears fields");
+        json_free(elems);
+        json_free(merged);
+        json_free(patch);
+        free(err); err = NULL;
+
+        /* patch replaces elements wholesale and can rename/retag */
+        const char *p2_s = "{\"name\":\"blocked4b\",\"elements\":[{\"value\":\"10.0.0.2\"}]}";
+        patch = json_parse(p2_s, strlen(p2_s), &err);
+        merged = nft_set_definition_merge(existing, patch);
+        elems = NULL;
+        flags[0] = 'x';
+        timeout = -1;
+        check(merged && nft_set_validate_definition(merged, &elems, flags, sizeof(flags),
+                                                     &timeout, verr, sizeof(verr)) == 0,
+              "merge element replacement validates");
+        out = elems ? json_stringify(elems, 0) : NULL;
+        check(strcmp(json_get_string(merged, "name", ""), "blocked4b") == 0 &&
+              strcmp(flags, "interval") == 0 && timeout == 60 &&
+              out && strcmp(out, "[{\"value\":\"10.0.0.2\",\"timeout\":null}]") == 0,
+              "merge replaces elements, keeps type/flags/timeout");
+        free(out);
+        json_free(elems);
+        json_free(merged);
+        json_free(patch);
+        free(err); err = NULL;
+
+        /* invalid inputs */
+        const char *bad_s = "[]";
+        patch = json_parse(bad_s, strlen(bad_s), &err);
+        check(nft_set_definition_merge(existing, patch) == NULL, "merge rejects non-object patch");
+        check(nft_set_definition_merge(NULL, patch) == NULL, "merge rejects NULL existing");
+        json_free(patch);
+        merged = nft_set_definition_merge(existing, NULL);
+        out = merged ? json_stringify(merged, 0) : NULL;
+        check(out && strcmp(out, existing_s) == 0, "merge NULL patch clones existing");
+        free(out);
+        json_free(merged);
+        free(err);
+        json_free(existing);
+    }
+
     /* ---- AST @set references ---- */
     expect_rule("{\"statements\":[{\"type\":\"match\",\"left\":\"ip saddr\",\"op\":\"in\","
                 "\"right\":{\"@set\":\"blocked4\"}},{\"type\":\"accept\"}]}",

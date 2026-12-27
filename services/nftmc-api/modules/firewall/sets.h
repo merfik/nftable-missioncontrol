@@ -63,6 +63,15 @@ int nft_set_validate_definition(json_value_t *def, json_value_t **out_elements,
                                 char *flags_out, size_t flags_cap,
                                 int *timeout_out, char *err, size_t errcap);
 
+/*
+ * Return a new definition object with patch's top-level fields (name, type,
+ * flags, timeout, elements) replacing those in existing. Fields absent from
+ * patch are kept; an explicit null clears flags/timeout/elements. Returns a
+ * deep copy with no shared references, or NULL on invalid input/OOM.
+ */
+json_value_t *nft_set_definition_merge(const json_value_t *existing,
+                                       const json_value_t *patch);
+
 /* Element-level timeout change / add / remove diff between two arrays of
  * {"value":...,"timeout":...} objects. NULL arrays count as empty. */
 typedef struct {

@@ -30,6 +30,7 @@ add_library(nftmc_firewall STATIC
     modules/firewall/ast.c
     modules/firewall/render.c
     modules/firewall/sets.c
+    modules/firewall/sets_api.c
     modules/firewall/transfer.c
 )
 target_include_directories(nftmc_firewall PRIVATE

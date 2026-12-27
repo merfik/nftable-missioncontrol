@@ -409,6 +409,59 @@ static int import_rules(MYSQL *conn, int chain_id, json_value_t *rules, int *cou
     return 0;
 }
 
+int transfer_store_set_revision(MYSQL *conn, int set_id, int revision,
+                                const char *name, const char *type,
+                                const char *flags, int timeout,
+                                const json_value_t *norm_elems,
+                                int created_by, char *err, size_t errcap) {
+    if (err && errcap) err[0] = '\0';
+    json_value_t *snap = json_object();
+    if (!snap) { if (err && errcap) snprintf(err, errcap, "out of memory"); return -1; }
+    json_object_set(snap, "name", json_string(name));
+    json_object_set(snap, "type", json_string(type));
+    json_object_set(snap, "flags", json_string(flags));
+    json_object_set(snap, "timeout", timeout > 0 ? json_number(timeout) : json_null());
+    json_value_t *elems = norm_elems ? json_clone(norm_elems) : json_array();
+    if (!elems) {
+        json_free(snap);
+        if (err && errcap) snprintf(err, errcap, "out of memory");
+        return -1;
+    }
+    json_object_set(snap, "elements", elems);
+    char *snap_text = json_stringify(snap, 0);
+    json_free(snap);
+    if (!snap_text) {
+        if (err && errcap) snprintf(err, errcap, "out of memory");
+        return -1;
+    }
+    char checksum[65] = "";
+    if (nftmc_sha256_hex(snap_text, strlen(snap_text), checksum, sizeof(checksum)) != 0) {
+        free(snap_text);
+        if (err && errcap) snprintf(err, errcap, "checksum failed");
+        return -1;
+    }
+    char *checksum_p = checksum;
+    MYSQL_STMT *rins = db_prepare(conn,
+        "INSERT INTO nft_set_revisions (set_id,revision,snapshot,checksum,created_by) "
+        "VALUES (?,?,?,?,?)");
+    int rrc = -1;
+    if (rins) {
+        if (created_by > 0)
+            rrc = db_stmt_exec(rins, 1, &set_id, 1, &revision, 2, &snap_text,
+                               2, &checksum_p, 1, &created_by);
+        else
+            rrc = db_stmt_exec(rins, 1, &set_id, 1, &revision, 2, &snap_text,
+                               2, &checksum_p, 0);
+        db_stmt_close(rins);
+    }
+    free(snap_text);
+    if (rrc != 0) {
+        if (err && errcap) snprintf(err, errcap, "revision snapshot insert failed");
+        return -1;
+    }
+    return 0;
+}
+
 static int import_sets(MYSQL *conn, int table_id, json_value_t *sets,
                        int created_by, int *count, char *err, size_t errcap) {
     for (size_t i = 0; sets && i < sets->data.array.count; i++) {
@@ -498,36 +551,10 @@ static int import_sets(MYSQL *conn, int table_id, json_value_t *sets,
         }
 
         /* Immutable revision snapshot with checksum. */
-        json_value_t *snap = json_object();
-        json_object_set(snap, "name", json_string(name));
-        json_object_set(snap, "type", json_string(type));
-        json_object_set(snap, "flags", json_string(flags));
-        json_object_set(snap, "timeout", timeout > 0 ? json_number(timeout) : json_null());
-        json_object_set(snap, "elements", norm_elems);
-        norm_elems = NULL;
-        char *snap_text = json_stringify(snap, 0);
-        json_free(snap);
-        if (!snap_text) { return -1; }
-        char checksum[65] = "";
-        if (nftmc_sha256_hex(snap_text, strlen(snap_text), checksum, sizeof(checksum)) != 0) {
-            free(snap_text);
-            return -1;
-        }
-        char *checksum_p = checksum;
-        MYSQL_STMT *rins = db_prepare(conn,
-            "INSERT INTO nft_set_revisions (set_id,revision,snapshot,checksum,created_by) "
-            "VALUES (?,?,?,?,?)");
-        int rrc = -1;
-        if (rins) {
-            if (created_by > 0)
-                rrc = db_stmt_exec(rins, 1, &set_id, 1, &new_rev, 2, &snap_text,
-                                   2, &checksum_p, 1, &created_by);
-            else
-                rrc = db_stmt_exec(rins, 1, &set_id, 1, &new_rev, 2, &snap_text,
-                                   2, &checksum_p, 0);
-            db_stmt_close(rins);
-        }
-        free(snap_text);
+        int rrc = transfer_store_set_revision(conn, set_id, new_rev, name, type,
+                                              flags, timeout, norm_elems,
+                                              created_by, err, errcap);
+        json_free(norm_elems);
         if (rrc != 0) return -1;
         if (count) (*count)++;
     }
