@@ -1,17 +1,20 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Pure threat-intel feed parsing. Feed text is untrusted input: every value is
- * canonicalized through the named-set element rules, deduplicated, bounded and
- * filtered against the never-block allowlist before it can reach storage or a
- * rollout. No network or database access here (see the feed fetch layer for
- * that), so everything is unit/fuzz testable.
+ * Threat-intel feed parsing helpers. Feed text is untrusted input: every value
+ * is canonicalized through the named-set element rules, deduplicated, bounded
+ * and filtered against the never-block allowlist before it can reach storage
+ * or a rollout. The pure parsers are unit/fuzz testable; the resolver helper
+ * performs DNS lookups but still returns canonical text for the parser.
  */
 #define _GNU_SOURCE
 #include "feeds.h"
 #include "sets.h"
+#include "nftmc_http_client.h"
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <netdb.h>
 #include <netinet/in.h>
+#include <sys/socket.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -448,5 +451,123 @@ int feed_build_document(const json_value_t *elements, const char *family,
     table = NULL;
     if (out) *out = doc;
     else json_free(doc);
+    return 0;
+}
+
+int feed_parse_domains(const char *source, char out[][128], size_t max,
+                       char *err, size_t errcap) {
+    if (err && errcap) err[0] = '\0';
+    if (!source || !out || max == 0) {
+        feed_set_err(err, errcap, "invalid domain list");
+        return -1;
+    }
+    size_t count = 0;
+    const char *p = source;
+    while (*p) {
+        while (*p == ',' || isspace((unsigned char)*p)) p++;
+        if (!*p) break;
+        const char *start = p;
+        while (*p && *p != ',' && !isspace((unsigned char)*p)) p++;
+        size_t len = (size_t)(p - start);
+        if (len == 0) continue;
+        if (len >= 128 || count >= max) {
+            feed_set_err(err, errcap, "too many or too long domains");
+            return -1;
+        }
+        for (size_t i = 0; i < len; i++) {
+            unsigned char c = (unsigned char)start[i];
+            if (!(isalnum(c) || c == '.' || c == '-' || c == '_')) {
+                feed_set_err(err, errcap, "invalid domain character");
+                return -1;
+            }
+        }
+        memcpy(out[count], start, len);
+        out[count][len] = '\0';
+        count++;
+    }
+    if (count == 0) {
+        feed_set_err(err, errcap, "no domains in resolver source");
+        return -1;
+    }
+    return (int)count;
+}
+
+int feed_resolve_public_ips(const char *source, const char *set_type,
+                            char **out_text, size_t *out_len,
+                            char *err, size_t errcap) {
+    if (err && errcap) err[0] = '\0';
+    if (out_text) *out_text = NULL;
+    if (out_len) *out_len = 0;
+    if (!feed_type_is_ip(set_type)) {
+        feed_set_err(err, errcap, "feed set_type must be ipv4_addr or ipv6_addr");
+        return -1;
+    }
+    int want_v6 = strcmp(set_type, "ipv6_addr") == 0;
+
+    char domains[64][128];
+    int ndom = feed_parse_domains(source, domains, 64, err, errcap);
+    if (ndom < 0) return -1;
+
+    char *buf = NULL;
+    size_t cap = 0, len = 0;
+    int found = 0;
+    for (int d = 0; d < ndom; d++) {
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_family = AF_UNSPEC;
+        struct addrinfo *res = NULL;
+        int rc = getaddrinfo(domains[d], NULL, &hints, &res);
+        if (rc != 0) continue; /* try the next domain */
+        for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+            char ip[INET6_ADDRSTRLEN] = "";
+            int family = 0;
+            if (ai->ai_family == AF_INET) {
+                struct sockaddr_in *sa = (struct sockaddr_in *)ai->ai_addr;
+                inet_ntop(AF_INET, &sa->sin_addr, ip, sizeof(ip));
+                family = AF_INET;
+            } else if (ai->ai_family == AF_INET6) {
+                struct sockaddr_in6 *sa = (struct sockaddr_in6 *)ai->ai_addr;
+                inet_ntop(AF_INET6, &sa->sin6_addr, ip, sizeof(ip));
+                family = AF_INET6;
+            } else {
+                continue;
+            }
+            if ((want_v6 ? AF_INET6 : AF_INET) != family) continue;
+            if (!nftmc_ip_is_public(ip)) continue;
+            size_t need = len + strlen(ip) + 1;
+            if (need > cap) {
+                size_t ncap = cap ? cap * 2 : 512;
+                while (ncap < need) ncap *= 2;
+                char *nbuf = realloc(buf, ncap);
+                if (!nbuf) {
+                    free(buf);
+                    freeaddrinfo(res);
+                    feed_set_err(err, errcap, "out of memory");
+                    return -1;
+                }
+                buf = nbuf;
+                cap = ncap;
+            }
+            if (len) buf[len++] = '\n';
+            memcpy(buf + len, ip, strlen(ip));
+            len += strlen(ip);
+            found = 1;
+        }
+        freeaddrinfo(res);
+    }
+    if (!found) {
+        free(buf);
+        feed_set_err(err, errcap, "no public addresses resolved");
+        return -1;
+    }
+    if (!buf) buf = strdup("");
+    if (!buf) {
+        feed_set_err(err, errcap, "out of memory");
+        return -1;
+    }
+    if (out_text) *out_text = buf;
+    else free(buf);
+    if (out_len) *out_len = len;
     return 0;
 }

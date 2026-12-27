@@ -620,6 +620,7 @@ static int handle_feeds_fetch(http_request_t *req, http_response_t *res, void *u
     opts.etag = etag[0] ? etag : NULL;
     opts.last_modified = lm[0] ? lm : NULL;
     opts.timeout_seconds = (int)json_get_number(row, "timeout_seconds", 30);
+    opts.set_type = set_type;
     int max_elements = (int)json_get_number(row, "max_elements", 65536);
     /* Bound the download by the configured element cap (worst-case line size). */
     size_t max_bytes = (size_t)max_elements * 64 + 4096;

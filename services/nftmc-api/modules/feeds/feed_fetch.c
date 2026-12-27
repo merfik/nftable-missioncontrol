@@ -7,6 +7,7 @@
  */
 #define _GNU_SOURCE
 #include "feed_fetch.h"
+#include "feeds.h"
 #include "nftmc_http_client.h"
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -114,19 +115,12 @@ int feed_source_validate(const char *kind, const char *source,
         return 0;
     }
     if (strcmp(kind, "resolver") == 0) {
-        /* Domain feeds are resolved by the resolver worker; basic shape check. */
-        size_t len = strlen(source);
-        if (len == 0 || len > 253 || strchr(source, '/') != NULL ||
-            strchr(source, '@') != NULL) {
-            feed_err(err, errcap, "invalid resolver domain");
+        /* Domain feeds resolve one or more comma/whitespace separated names. */
+        char serr[160] = "";
+        char domains[64][128];
+        if (feed_parse_domains(source, domains, 64, serr, sizeof(serr)) < 0) {
+            if (err && errcap) snprintf(err, errcap, "%s", serr);
             return -1;
-        }
-        for (size_t i = 0; i < len; i++) {
-            unsigned char c = (unsigned char)source[i];
-            if (!(isalnum(c) || c == '.' || c == '-' || c == '_')) {
-                feed_err(err, errcap, "invalid resolver domain character");
-                return -1;
-            }
         }
         return 0;
     }
@@ -289,6 +283,26 @@ static int feed_fetch_url(const feed_fetch_opts_t *opts,
     return 0;
 }
 
+static int feed_fetch_resolver(const feed_fetch_opts_t *opts,
+                               feed_fetch_result_t *out, char *err,
+                               size_t errcap) {
+    char *text = NULL;
+    size_t len = 0;
+    if (feed_resolve_public_ips(opts->source,
+                                opts->set_type ? opts->set_type : "ipv4_addr",
+                                &text, &len, err, errcap) != 0) {
+        free(text);
+        return -1;
+    }
+    out->status = 0;
+    out->not_modified = 0;
+    out->body = text;
+    out->body_len = len;
+    out->etag = NULL;
+    out->last_modified = NULL;
+    return 0;
+}
+
 int feed_fetch(const feed_fetch_opts_t *opts, feed_fetch_result_t *out,
                char *err, size_t errcap) {
     if (err && errcap) err[0] = '\0';
@@ -303,10 +317,8 @@ int feed_fetch(const feed_fetch_opts_t *opts, feed_fetch_result_t *out,
     }
     if (strcmp(opts->kind, "file") == 0) return feed_fetch_file(opts, out, err, errcap);
     if (strcmp(opts->kind, "url") == 0) return feed_fetch_url(opts, out, err, errcap);
-    if (strcmp(opts->kind, "resolver") == 0) {
-        feed_err(err, errcap, "resolver feeds are resolved separately");
-        return -1;
-    }
+    if (strcmp(opts->kind, "resolver") == 0)
+        return feed_fetch_resolver(opts, out, err, errcap);
     feed_err(err, errcap, "unknown feed kind");
     return -1;
 }

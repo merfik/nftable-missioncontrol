@@ -53,6 +53,25 @@ int feed_parse_elements(const char *set_type, const char *text, size_t len,
                         json_value_t **out_elements,
                         feed_parse_stats_t *stats, char *err, size_t errcap);
 
+/*
+ * Split a resolver feed source into individual domain names (comma or
+ * whitespace separated). Writes at most max domains; returns the count or -1
+ * when a token is empty/invalid or the list is empty.
+ */
+int feed_parse_domains(const char *source, char out[][128], size_t max,
+                       char *err, size_t errcap);
+
+/*
+ * Resolve the given resolver source (comma/whitespace separated domains) and
+ * write the public IPv4/IPv6 addresses matching `set_type` as a newline-
+ * separated list to a malloc'd buffer. Non-public and wrong-family results are
+ * skipped. Returns 0 on success (at least one address), -1 with err when no
+ * public address could be resolved or resolution failed.
+ */
+int feed_resolve_public_ips(const char *source, const char *set_type,
+                            char **out_text, size_t *out_len,
+                            char *err, size_t errcap);
+
 /* Validate a target table family/name pair used for feed rollouts. */
 int feed_target_valid(const char *family, const char *table_name);
 
