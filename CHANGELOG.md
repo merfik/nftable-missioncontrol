@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Named nftables set storage (`deploy/migrate_v11_named_sets.sql`,
+  `deploy/schema.sql`): `nft_sets` (type, flags, default timeout, revision,
+  render error), per-element rows in `nft_set_elements`, immutable element
+  snapshots in `nft_set_revisions`, and `firewall_apply_history` for
+  apply/rollback snapshots.
+
 ## [0.8.1] - 2026-12-26
 
 ### Added
