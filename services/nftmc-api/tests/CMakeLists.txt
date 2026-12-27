@@ -25,6 +25,11 @@ target_include_directories(test_transfer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../
 target_link_libraries(test_transfer PRIVATE nftmc_firewall nftmc_shared)
 add_test(NAME transfer_validation COMMAND test_transfer)
 
+add_executable(test_sets test_sets.c)
+target_include_directories(test_sets PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../modules/firewall)
+target_link_libraries(test_sets PRIVATE nftmc_firewall nftmc_shared)
+add_test(NAME named_set_validation COMMAND test_sets)
+
 add_executable(test_totp test_totp.c)
 target_link_libraries(test_totp PRIVATE nftmc_shared)
 add_test(NAME totp_vectors COMMAND test_totp)

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #define _GNU_SOURCE
 #include "ast.h"
+#include "sets.h"
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -162,6 +163,15 @@ static int render_value(sb_t *sb, json_value_t *v) {
             return sb_status(sb);
         }
         case JSON_OBJECT: {
+            json_value_t *ref = json_object_get(v, "@set");
+            if (ref) {
+                if (ref->type != JSON_STRING ||
+                    !nft_set_name_is_valid(ref->data.string)) {
+                    return AST_ERR_INVALID;
+                }
+                sb_addf(sb, "@%s", ref->data.string);
+                return sb_status(sb);
+            }
             json_value_t *set = json_object_get(v, "set");
             if (set) return render_value(sb, set);
             json_value_t *val = json_object_get(v, "value");
@@ -187,7 +197,8 @@ static int render_expr(sb_t *sb, json_value_t *st) {
     if (!op) op = "==";
     if (strcmp(op, "in") == 0) {
         int is_set = right->type == JSON_ARRAY ||
-                     (right->type == JSON_OBJECT && json_object_get(right, "set"));
+                     (right->type == JSON_OBJECT &&
+                      (json_object_get(right, "set") || json_object_get(right, "@set")));
         sb_addf(sb, " ");
         if (is_set) {
             return render_value(sb, right);
