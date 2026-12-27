@@ -43,6 +43,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   previews count added/removed/changed sets and set elements after canonical
   normalization; rollout apply/rollback and `/firewall/backup`/`/restore`
   carry set definitions and elements end to end.
+- Named-set hardening and deterministic fuzz tests (`test_set_fuzz`):
+  malformed CIDR/element corpus across all set types, local overlap-interval
+  rejection for IPv4/IPv6/port interval sets (adjacent ranges stay valid),
+  semantic duplicate rejection after normalization, and element-diff array
+  caps matching the 65536-element limit.
+
+### Changed
+- HTTP request/response limits raised to 16 MiB in the API server and panel
+  HTTP client, and shipped nginx API locations set `client_max_body_size 16m`,
+  so maximum-size named set documents fit through import/export and rollouts.
 
 ### Fixed
 - Prepared-statement result fetching no longer truncates/fails on values over

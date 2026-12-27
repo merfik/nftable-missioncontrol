@@ -412,6 +412,198 @@ static int cmp_elem_norm(const void *a, const void *b) {
     return strcmp(x->value, y->value);
 }
 
+/*
+ * Interval overlap validation. nftables rejects overlapping intervals in
+ * interval sets ("conflicting intervals specified"); detect that locally so
+ * definitions fail fast with a precise message instead of at nft -c time.
+ * Adjacent ranges (end followed by end+1) are not overlapping and are valid.
+ */
+static int interval_span32(const char *type, const char *s,
+                           uint32_t *start, uint32_t *end) {
+    const char *slash = strchr(s, '/');
+    const char *dash = strchr(s, '-');
+    if (slash && dash) return -1;
+    if (strcmp(type, "inet_service") == 0) {
+        if (slash) return -1;
+        if (dash) {
+            char left[16];
+            size_t n = (size_t)(dash - s);
+            if (n == 0 || n >= sizeof(left)) return -1;
+            memcpy(left, s, n);
+            left[n] = '\0';
+            if (parse_uint_range(left, 65535, start) != 0) return -1;
+            if (parse_uint_range(dash + 1, 65535, end) != 0) return -1;
+            return *start <= *end ? 0 : -1;
+        }
+        if (parse_uint_range(s, 65535, start) != 0) return -1;
+        *end = *start;
+        return 0;
+    }
+    /* ipv4_addr */
+    if (slash) {
+        char addr[64];
+        size_t n = (size_t)(slash - s);
+        if (n == 0 || n >= sizeof(addr)) return -1;
+        memcpy(addr, s, n);
+        addr[n] = '\0';
+        struct in_addr a;
+        if (inet_pton(AF_INET, addr, &a) != 1) return -1;
+        unsigned prefix;
+        if (parse_uint_range(slash + 1, 32, &prefix) != 0) return -1;
+        uint32_t mask = prefix == 0 ? 0u :
+                        (prefix == 32 ? 0xffffffffu :
+                         ~((1u << (32u - prefix)) - 1u));
+        *start = ntohl(a.s_addr) & mask;
+        *end = *start | ~mask;
+        return 0;
+    }
+    if (dash) {
+        char left[64];
+        size_t n = (size_t)(dash - s);
+        if (n == 0 || n >= sizeof(left)) return -1;
+        memcpy(left, s, n);
+        left[n] = '\0';
+        struct in_addr a, b;
+        if (inet_pton(AF_INET, left, &a) != 1) return -1;
+        if (inet_pton(AF_INET, dash + 1, &b) != 1) return -1;
+        *start = ntohl(a.s_addr);
+        *end = ntohl(b.s_addr);
+        return 0;
+    }
+    struct in_addr a;
+    if (inet_pton(AF_INET, s, &a) != 1) return -1;
+    *start = *end = ntohl(a.s_addr);
+    return 0;
+}
+
+static int interval_span128(const char *s, unsigned char start[16],
+                            unsigned char end[16]) {
+    const char *slash = strchr(s, '/');
+    const char *dash = strchr(s, '-');
+    if (slash && dash) return -1;
+    struct in6_addr a;
+    if (slash) {
+        char addr[64];
+        size_t n = (size_t)(slash - s);
+        if (n == 0 || n >= sizeof(addr)) return -1;
+        memcpy(addr, s, n);
+        addr[n] = '\0';
+        if (inet_pton(AF_INET6, addr, &a) != 1) return -1;
+        unsigned prefix;
+        if (parse_uint_range(slash + 1, 128, &prefix) != 0) return -1;
+        for (int i = 0; i < 16; i++) {
+            int bits = (int)prefix - i * 8;
+            unsigned char keep = bits >= 8 ? 0xffu :
+                                 bits <= 0 ? 0u :
+                                 (unsigned char)(0xffu << (8 - bits));
+            start[i] = a.s6_addr[i] & keep;
+            end[i] = (unsigned char)(start[i] | (unsigned char)~keep);
+        }
+        return 0;
+    }
+    if (dash) {
+        char left[64];
+        size_t n = (size_t)(dash - s);
+        if (n == 0 || n >= sizeof(left)) return -1;
+        memcpy(left, s, n);
+        left[n] = '\0';
+        struct in6_addr b;
+        if (inet_pton(AF_INET6, left, &a) != 1) return -1;
+        if (inet_pton(AF_INET6, dash + 1, &b) != 1) return -1;
+        memcpy(start, a.s6_addr, 16);
+        memcpy(end, b.s6_addr, 16);
+        return 0;
+    }
+    if (inet_pton(AF_INET6, s, &a) != 1) return -1;
+    memcpy(start, a.s6_addr, 16);
+    memcpy(end, a.s6_addr, 16);
+    return 0;
+}
+
+typedef struct {
+    const char *value;
+    uint32_t start;
+    uint32_t end;
+} span32_t;
+
+typedef struct {
+    const char *value;
+    unsigned char start[16];
+    unsigned char end[16];
+} span128_t;
+
+static int cmp_span32(const void *a, const void *b) {
+    const span32_t *x = a, *y = b;
+    if (x->start < y->start) return -1;
+    if (x->start > y->start) return 1;
+    return 0;
+}
+
+static int cmp_span128(const void *a, const void *b) {
+    const span128_t *x = a, *y = b;
+    return memcmp(x->start, y->start, 16);
+}
+
+static int validate_interval_overlaps(const char *type, const elem_norm_t *items,
+                                      size_t count, char *err, size_t errcap) {
+    if (count < 2) return 0;
+    if (strcmp(type, "ipv4_addr") == 0 || strcmp(type, "inet_service") == 0) {
+        span32_t *spans = calloc(count, sizeof(*spans));
+        if (!spans) {
+            set_err(err, errcap, "out of memory");
+            return -1;
+        }
+        for (size_t i = 0; i < count; i++) {
+            spans[i].value = items[i].value;
+            if (interval_span32(type, items[i].value, &spans[i].start,
+                                &spans[i].end) != 0) {
+                free(spans);
+                set_err(err, errcap, "invalid interval");
+                return -1;
+            }
+        }
+        qsort(spans, count, sizeof(*spans), cmp_span32);
+        for (size_t i = 1; i < count; i++) {
+            if (spans[i].start <= spans[i - 1].end) {
+                set_errf(err, errcap, "overlapping intervals: %.40s and %.40s",
+                         spans[i - 1].value, spans[i].value);
+                free(spans);
+                return -1;
+            }
+        }
+        free(spans);
+        return 0;
+    }
+    if (strcmp(type, "ipv6_addr") == 0) {
+        span128_t *spans = calloc(count, sizeof(*spans));
+        if (!spans) {
+            set_err(err, errcap, "out of memory");
+            return -1;
+        }
+        for (size_t i = 0; i < count; i++) {
+            spans[i].value = items[i].value;
+            if (interval_span128(items[i].value, spans[i].start,
+                                 spans[i].end) != 0) {
+                free(spans);
+                set_err(err, errcap, "invalid interval");
+                return -1;
+            }
+        }
+        qsort(spans, count, sizeof(*spans), cmp_span128);
+        for (size_t i = 1; i < count; i++) {
+            if (memcmp(spans[i].start, spans[i - 1].end, 16) <= 0) {
+                set_errf(err, errcap, "overlapping intervals: %.40s and %.40s",
+                         spans[i - 1].value, spans[i].value);
+                free(spans);
+                return -1;
+            }
+        }
+        free(spans);
+        return 0;
+    }
+    return 0;
+}
+
 int nft_set_validate_definition(json_value_t *def, json_value_t **out_elements,
                                 char *flags_out, size_t flags_cap,
                                 int *timeout_out, char *err, size_t errcap) {
@@ -520,6 +712,10 @@ int nft_set_validate_definition(json_value_t *def, json_value_t **out_elements,
         }
     }
 
+    if (!failed && interval && count > 1 &&
+        validate_interval_overlaps(type, items, count, err, errcap) != 0)
+        failed = 1;
+
     json_value_t *arr = NULL;
     if (!failed && out_elements) {
         arr = json_array();
@@ -578,6 +774,7 @@ static int collect_elements(const json_value_t *arr, elem_pair_t **out, size_t *
     if (!arr || arr->type == JSON_NULL) return 0;
     if (arr->type != JSON_ARRAY) return -1;
     size_t n = arr->data.array.count;
+    if (n > NFT_SET_MAX_ELEMENTS) return -1;
     elem_pair_t *items = n ? calloc(n, sizeof(*items)) : NULL;
     if (n && !items) return -1;
     size_t k = 0;
