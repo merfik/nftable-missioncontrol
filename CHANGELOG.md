@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Security sign-off (`docs/SECURITY-SIGNOFF.md`) plus a deterministic feed
+  parser fuzz suite (`test_feed_fuzz`, ~13k checks): malformed corpus and
+  random mutations of feed text, allowlists, sources, basic-auth and document
+  building, all bounded and ASan/UBSan clean. Reviews Debian maintainer
+  scripts, audit-signing key handling and feed credential/egress guards.
 - Failover SLO and chaos-matrix gate (`docs/FAILOVER-SLO.md`): defines the
   measured targets (sessions survive with 0 re-logins, API interruption ≤ 10 s,
   terminal reconnect ≤ 30 s, zero split-brain, zero duplicate writes) and the

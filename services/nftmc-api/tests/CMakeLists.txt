@@ -66,6 +66,10 @@ add_executable(test_feeds test_feeds.c)
 target_link_libraries(test_feeds PRIVATE nftmc_feeds nftmc_shared)
 add_test(NAME feed_parser COMMAND test_feeds)
 
+add_executable(test_feed_fuzz test_feed_fuzz.c)
+target_link_libraries(test_feed_fuzz PRIVATE nftmc_feeds nftmc_shared)
+add_test(NAME feed_fuzz COMMAND test_feed_fuzz)
+
 add_executable(test_policy test_policy.c)
 target_include_directories(test_policy PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../modules/policy)
 target_link_libraries(test_policy PRIVATE nftmc_policy nftmc_firewall nftmc_shared)
