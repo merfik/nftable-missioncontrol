@@ -43,6 +43,9 @@ int main(void) {
     check(rbac_allowed("operator", "POST", "/api/v1/firewall/apply") == 1, "operator apply allowed");
     check(rbac_allowed("operator", "POST", "/api/v1/firewall/sets/1/elements") == 1, "operator set element create allowed");
     check(rbac_allowed("viewer", "PUT", "/api/v1/firewall/sets/1") == 0, "viewer set update denied");
+    check(rbac_allowed("admin", "GET", "/api/v1/feeds") == 1, "admin reads feeds");
+    check(rbac_allowed("operator", "GET", "/api/v1/feeds") == 0, "operator cannot read feeds");
+    check(rbac_allowed("viewer", "POST", "/api/v1/feeds/1/fetch") == 0, "viewer cannot fetch feeds");
     check(rbac_allowed("operator", "POST", "/api/v1/auth/logout") == 1, "operator logout allowed");
     check(rbac_allowed("operator", "POST", "/api/v1/users") == 0, "operator user management denied");
     check(rbac_allowed("admin", "POST", "/api/v1/users") == 1, "admin user management allowed");
@@ -146,6 +149,10 @@ int main(void) {
     expect_describe("PUT", "/api/v1/firewall/sets/4", "update", "set", "4");
     expect_describe("POST", "/api/v1/firewall/sets/4/elements", "create", "set_element", "4");
     expect_describe("DELETE", "/api/v1/firewall/sets/4/elements/9", "delete", "set_element", "9");
+    expect_describe("POST", "/api/v1/feeds", "create", "feed", "");
+    expect_describe("PUT", "/api/v1/feeds/3", "update", "feed", "3");
+    expect_describe("POST", "/api/v1/feeds/3/fetch", "create", "feed", "3");
+    expect_describe("GET", "/api/v1/feeds/3/revisions", "GET", "feed_revision", "3");
     expect_describe("POST", "/api/v1/firewall/apply", "apply", "firewall", "");
     expect_describe("POST", "/api/v1/firewall/backup", "backup", "firewall", "");
     expect_describe("POST", "/api/v1/firewall/import", "import", "firewall", "");

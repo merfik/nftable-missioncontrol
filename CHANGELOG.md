@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   immutable `threat_feed_revisions` snapshots that keep the last good revision
   on fetch failure, and tenant `threat_feed_allowlists` for never-block
   protection. `install.sh` runs the migration.
+- Threat-intel feed API (`modules/feeds/feeds_api.c`): admin-only CRUD for
+  feeds, manual fetch with immutable revisions, revision listing/detail and
+  rollback pinning. Fetch/parse failures record a `failed` revision and keep
+  the last good `current_revision`; successful fetches store checksummed
+  element snapshots. `feed.fetch` is an approval-gated action. Feed config
+  (which may embed basic-auth credentials) is never exposed with passwords.
 - Feed fetchers (`modules/feeds/feed_fetch.c`): HTTPS-only URL fetches with
   SSRF-safe public-IP resolution and pinning, optional basic auth, conditional
   GET (`If-None-Match` / `If-Modified-Since`), redirect rejection and byte/

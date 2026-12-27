@@ -34,6 +34,9 @@ static const char *resource_name(const char *seg) {
     if (strcmp(seg, "rules") == 0) return "rule";
     if (strcmp(seg, "sets") == 0) return "set";
     if (strcmp(seg, "elements") == 0) return "set_element";
+    if (strcmp(seg, "feeds") == 0) return "feed";
+    if (strcmp(seg, "allowlists") == 0) return "feed_allowlist";
+    if (strcmp(seg, "revisions") == 0) return "feed_revision";
     return NULL;
 }
 
@@ -91,6 +94,17 @@ void audit_describe(const char *method, const char *path,
         if (all_digits(second)) snprintf(target_id, id_cap, "%s", second);
     } else if (strcmp(first, "audit") == 0) {
         snprintf(target_type, type_cap, "audit");
+    } else if (strcmp(first, "feeds") == 0) {
+        /* Threat-intel feeds: track the last named sub-resource and numeric id. */
+        char last_res[32] = "feed";
+        char last_id[64] = "";
+        while (next_segment(&p, seg, sizeof(seg))) {
+            const char *res = resource_name(seg);
+            if (res) snprintf(last_res, sizeof(last_res), "%s", res);
+            else if (all_digits(seg)) snprintf(last_id, sizeof(last_id), "%s", seg);
+        }
+        snprintf(target_type, type_cap, "%s", last_res);
+        snprintf(target_id, id_cap, "%s", last_id);
     } else {
         snprintf(target_type, type_cap, "%s", first[0] ? first : "api");
     }

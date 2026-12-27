@@ -43,11 +43,15 @@ target_link_libraries(nftmc_firewall PUBLIC nftmc_approval)
 add_library(nftmc_feeds STATIC
     modules/feeds/feeds.c
     modules/feeds/feed_fetch.c
+    modules/feeds/feeds_api.c
 )
 target_include_directories(nftmc_feeds PUBLIC
     ${CMAKE_SOURCE_DIR}/shared/c
     ${CMAKE_CURRENT_SOURCE_DIR}/modules/feeds
     ${CMAKE_CURRENT_SOURCE_DIR}/modules/firewall
+)
+target_include_directories(nftmc_feeds PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/modules/approval
 )
 target_link_libraries(nftmc_feeds PUBLIC nftmc_firewall nftmc_shared)
 
@@ -169,6 +173,7 @@ target_include_directories(nftmc-api PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/modules/approval
     ${CMAKE_CURRENT_SOURCE_DIR}/modules/alerts
     ${CMAKE_CURRENT_SOURCE_DIR}/modules/replication
+    ${CMAKE_CURRENT_SOURCE_DIR}/modules/feeds
 )
 
 target_link_libraries(nftmc-api PRIVATE
@@ -184,6 +189,7 @@ target_link_libraries(nftmc-api PRIVATE
     nftmc_alerts
     nftmc_replication
     nftmc_diagnostics
+    nftmc_feeds
     nftmc_shared
 )
 

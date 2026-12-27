@@ -20,6 +20,7 @@
 #include "approval.h"
 #include "alerts.h"
 #include "replication.h"
+#include "feeds_api.h"
 #include <signal.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -249,6 +250,7 @@ int main(int argc, char *argv[]) {
     alerts_init(g_db_pool);
     replication_init(g_db_pool);
     diagnostics_init(g_db_pool);
+    feeds_init(g_db_pool);
     firewall_register_routes(g_server, g_db_pool);
     network_register_routes(g_server, g_db_pool);
     system_register_routes(g_server, g_db_pool);
@@ -261,6 +263,7 @@ int main(int argc, char *argv[]) {
     alerts_register_routes(g_server, g_db_pool);
     replication_register_routes(g_server, g_db_pool);
     diagnostics_register_routes(g_server, g_db_pool);
+    feeds_register_routes(g_server, g_db_pool);
 
     syslog(LOG_INFO, "nftmc-api listening on %s", socket_path);
     if (g_signalled) {
