@@ -82,13 +82,15 @@ while :; do
     elif [[ "$SESS" == "401" ]]; then RELOGINS=$((RELOGINS + 1)); fi
 
     NOWS=$(date +%s.%N)
+    # Gap = time since the last successful poll. Update the maximum on EVERY
+    # tick (not just successes): during an outage this grows, and an outage
+    # still in progress when the probe ends is captured as the final gap.
     GAP=$(awk -v a="$NOWS" -v b="$LAST_OK" 'BEGIN{printf "%.3f", a-b}')
+    if (( $(awk -v g="$GAP" -v m="$MAX_GAP_OBS" 'BEGIN{print (g>m)?1:0}') )); then
+        MAX_GAP_OBS=$GAP
+    fi
     if (( OK == 1 && SESS_OK == 1 )); then
         LAST_OK=$NOWS
-        GAP_OBS=$GAP
-        if (( $(awk -v g="$GAP_OBS" -v m="$MAX_GAP_OBS" 'BEGIN{print (g>m)?1:0}') )); then
-            MAX_GAP_OBS=$GAP_OBS
-        fi
     else
         FAILURES=$((FAILURES + 1))
     fi
@@ -99,8 +101,20 @@ while :; do
     sleep "$INTERVAL"
 done
 
+# Trailing outage: if the last polls were failing, the gap since the last
+# success keeps growing until the probe ends; report it explicitly.
+ENDS=$(date +%s.%N)
+TRAILING=$(awk -v a="$ENDS" -v b="$LAST_OK" 'BEGIN{printf "%.3f", a-b}')
+DOWN_AT_END=0
+if (( $(awk -v g="$TRAILING" -v m="$INTERVAL" 'BEGIN{print (g>m*1.5+2)?1:0}') )); then
+    DOWN_AT_END=1
+fi
+
 log "probe finished: $TICK ticks, $FAILURES failed, $RELOGINS re-logins, max_gap=${MAX_GAP_OBS}s"
-printf '%s\n' "{\"summary\":{\"ticks\":$TICK,\"failures\":$FAILURES,\"relogins\":$RELOGINS,\"max_gap_s\":$MAX_GAP_OBS,\"slo_max_gap_s\":$MAX_GAP}}" >> "$OUT"
+if (( DOWN_AT_END )); then
+    log "WARNING: probe ended while the service was still down (trailing outage ${TRAILING}s)"
+fi
+printf '%s\n' "{\"summary\":{\"ticks\":$TICK,\"failures\":$FAILURES,\"relogins\":$RELOGINS,\"max_gap_s\":$MAX_GAP_OBS,\"slo_max_gap_s\":$MAX_GAP,\"down_at_end\":$DOWN_AT_END,\"trailing_outage_s\":$TRAILING}}" >> "$OUT"
 
 VIOLATION=0
 if (( $(awk -v g="$MAX_GAP_OBS" -v m="$MAX_GAP" 'BEGIN{print (g>m)?1:0}') )); then
