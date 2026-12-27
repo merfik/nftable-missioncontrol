@@ -6,7 +6,7 @@
 
 set -euo pipefail
 
-VERSION="${1:-0.8.1}"
+VERSION="${1:-0.9.0}"
 # VERSION lands in staging/dist paths: reject traversal and shell metachars.
 [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "Invalid version: $VERSION" >&2; exit 1; }
 [[ "$VERSION" != *..* ]] || { echo "Invalid version: $VERSION" >&2; exit 1; }

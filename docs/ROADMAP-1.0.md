@@ -1,7 +1,7 @@
 # Roadmap to v1.0.0
 
-Status as of **v0.8.1** (2026-12-26). This roadmap tracks the milestones between
-v0.8.1 and the v1.0.0 GA release; every milestone has an explicit validation
+Status as of **v0.9.0** (2026-12-27). This roadmap tracks the milestones between
+v0.9.0 and the v1.0.0 GA release; every milestone has an explicit validation
 gate run against the [dc3lab-mc](https://github.com/merfik/dc3lab-mc) lab
 harness (tier3-dc unless noted). Tracking issues and detailed tasks live in the
 [issue tracker](https://github.com/merfik/nftable-missioncontrol/issues) and
@@ -29,6 +29,15 @@ Shipped in v0.8.1:
 - Adversarial cluster endpoint / fingerprint / proxy-allowlist tests
 - Prepared-statement binding crash fix (16 integer-ID call sites)
 - README screenshots
+
+Shipped in v0.9.0:
+
+- First-class named nftables sets: storage/revisions, AST `@set` references,
+  renderer, apply/reconcile/rollback, backup/rollout support, CRUD API and
+  minimal UI
+- Named-set hardening and deterministic fuzz tests
+- Web terminal paste/framing/close hardening (bracketed paste, fragmented
+  messages, PTY backlog, CLOSE status codes)
 
 ---
 
@@ -59,6 +68,8 @@ panel + node, so it runs on the lab, not in hosted CI.
 ---
 
 ## v0.9.0 — Named sets and full set AST
+
+**Status:** shipped 2026-12-27.
 
 **Goal:** make nftables sets first-class objects across the API, database,
 renderer, apply/rollback path and rollout engine. The existing AST renderer
