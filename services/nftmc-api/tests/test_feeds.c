@@ -98,6 +98,13 @@ int main(void) {
     expect_parse("ipv4_addr", "192.0.2.1\nnot-an-ip\n10.0.0.0/999\n", 100, def,
                  "[{\"value\":\"192.0.2.1\"}]", 1, 0, 0, 2);
 
+    /* inline comments ("; description", "#") are stripped */
+    expect_parse("ipv4_addr",
+                 "1.0.0.0/24 ; Spamhaus DROP\n; header comment\n2.0.0.0 # note\n",
+                 100, def,
+                 "[{\"value\":\"1.0.0.0/24\"},{\"value\":\"2.0.0.0\"}]",
+                 2, 0, 0, 0);
+
     /* address ranges are not feed elements */
     expect_parse("ipv4_addr", "192.0.2.1-192.0.2.9\n192.0.2.10\n", 100, def,
                  "[{\"value\":\"192.0.2.10\"}]", 1, 0, 0, 1);

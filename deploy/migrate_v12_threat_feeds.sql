@@ -60,6 +60,11 @@ ALTER TABLE threat_feeds
   ADD COLUMN IF NOT EXISTS target_family VARCHAR(16) NOT NULL DEFAULT 'inet' AFTER set_name,
   ADD COLUMN IF NOT EXISTS target_table VARCHAR(64) NOT NULL DEFAULT 'filter' AFTER target_family;
 
+-- Provider connectors that authenticate with a static header (e.g. abuse.ch
+-- Auth-Key) instead of HTTP basic auth. Only "Auth-Key" is accepted.
+ALTER TABLE threat_feeds
+  ADD COLUMN IF NOT EXISTS auth_header VARCHAR(32) NOT NULL DEFAULT '' AFTER auth_password;
+
 -- Tenant-configurable never-block allowlist. Built-in management/OOB/loopback
 -- ranges are compiled in; entries here add tenant-specific protection.
 CREATE TABLE IF NOT EXISTS threat_feed_allowlists (

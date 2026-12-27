@@ -114,6 +114,7 @@ static json_value_t *format_feed_row(json_value_t *row) {
     json_object_set(obj, "timeout_seconds", json_number(json_get_number(r, "timeout_seconds", 30)));
     json_object_set(obj, "max_elements", json_number(json_get_number(r, "max_elements", 65536)));
     json_object_set(obj, "auth_username", json_string(json_get_string(r, "auth_username", "")));
+    json_object_set(obj, "auth_header", json_string(json_get_string(r, "auth_header", "")));
     json_object_set(obj, "etag", json_string(json_get_string(r, "etag", "")));
     json_object_set(obj, "last_modified", json_string(json_get_string(r, "last_modified", "")));
     const char *lfa = json_get_string(r, "last_fetch_at", NULL);
@@ -224,6 +225,7 @@ static int validate_feed_body(json_value_t *body, int is_create,
                               int *refresh, int *timeout, int *max_elements,
                               char *auth_user, size_t auth_user_cap,
                               char *auth_pass, size_t auth_pass_cap,
+                              char *auth_header, size_t auth_header_cap,
                               int *clear_pass, char *err, size_t errcap) {
     if (err && errcap) err[0] = '\0';
     if (clear_pass) *clear_pass = 0;
@@ -370,6 +372,27 @@ static int validate_feed_body(json_value_t *body, int is_create,
         if (clear_pass) *clear_pass = 0;
     }
 
+    /* auth_header (only "Auth-Key" or empty) */
+    if (is_create || json_object_get(body, "auth_header")) {
+        json_value_t *v = json_object_get(body, "auth_header");
+        if (!v || v->type == JSON_NULL) {
+            auth_header[0] = '\0';
+        } else {
+            const char *h = json_get_string(body, "auth_header", "");
+            if (h[0] && strcasecmp(h, "Auth-Key") != 0) {
+                if (err && errcap) snprintf(err, errcap, "auth_header must be Auth-Key");
+                return -1;
+            }
+            if (strlen(h) >= auth_header_cap) {
+                if (err && errcap) snprintf(err, errcap, "auth_header too long");
+                return -1;
+            }
+            snprintf(auth_header, auth_header_cap, "%s", h);
+        }
+    } else {
+        snprintf(auth_header, auth_header_cap, "%s", json_get_string(existing, "auth_header", ""));
+    }
+
     /* target family/table */
     if (is_create || json_object_get(body, "target_family") ||
         json_object_get(body, "target_table")) {
@@ -408,7 +431,7 @@ static int handle_feeds_create(http_request_t *req, http_response_t *res, void *
 
     char name[65] = "", kind[16] = "", source[1025] = "", set_type[32] = "",
          set_name[65] = "", family[17] = "", table[65] = "", trust[16] = "",
-         auth_user[129] = "", auth_pass[256] = "";
+         auth_user[129] = "", auth_pass[256] = "", auth_header[33] = "";
     int enabled = 1, refresh = 3600, timeout = 30, max_elements = 65536;
     char err[256] = "";
     if (validate_feed_body(req->json, 1, NULL, name, sizeof(name), kind, sizeof(kind),
@@ -417,7 +440,7 @@ static int handle_feeds_create(http_request_t *req, http_response_t *res, void *
                            table, sizeof(table), trust, sizeof(trust),
                            &enabled, &refresh, &timeout, &max_elements,
                            auth_user, sizeof(auth_user), auth_pass, sizeof(auth_pass),
-                           NULL, err, sizeof(err)) != 0) {
+                           auth_header, sizeof(auth_header), NULL, err, sizeof(err)) != 0) {
         return http_response_text(res, 400, err[0] ? err : "Invalid feed");
     }
 
@@ -426,8 +449,8 @@ static int handle_feeds_create(http_request_t *req, http_response_t *res, void *
     MYSQL_STMT *ins = db_prepare(conn,
         "INSERT INTO threat_feeds (tenant_id,name,kind,source,set_type,set_name,"
         "target_family,target_table,trust,enabled,refresh_seconds,timeout_seconds,"
-        "max_elements,auth_username,auth_password,created_by) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+        "max_elements,auth_username,auth_password,auth_header,created_by) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     int rc = -1, dup = 0;
     long long new_id = 0;
     if (ins) {
@@ -435,11 +458,13 @@ static int handle_feeds_create(http_request_t *req, http_response_t *res, void *
         char *p_set_type = set_type, *p_set_name = set_name;
         char *p_family = family, *p_table = table, *p_trust = trust;
         char *p_auth_user = auth_user, *p_auth_pass = auth_pass;
+        char *p_auth_header = auth_header;
         rc = db_stmt_exec(ins, 1, &tid, 2, &p_name, 2, &p_kind, 2, &p_source,
                           2, &p_set_type, 2, &p_set_name, 2, &p_family, 2, &p_table,
                           2, &p_trust, 1, &enabled,
                           1, &refresh, 1, &timeout, 1, &max_elements,
-                          2, &p_auth_user, 2, &p_auth_pass, 1, &uid);
+                          2, &p_auth_user, 2, &p_auth_pass, 2, &p_auth_header,
+                          1, &uid);
         if (rc == 0) new_id = (long long)mysql_stmt_insert_id(ins);
         else if (mysql_stmt_errno(ins) == 1062) dup = 1;
         db_stmt_close(ins);
@@ -498,7 +523,7 @@ static int handle_feeds_update(http_request_t *req, http_response_t *res, void *
 
     char name[65] = "", kind[16] = "", source[1025] = "", set_type[32] = "",
          set_name[65] = "", family[17] = "", table[65] = "", trust[16] = "",
-         auth_user[129] = "", auth_pass[256] = "";
+         auth_user[129] = "", auth_pass[256] = "", auth_header[33] = "";
     int enabled = 1, refresh = 3600, timeout = 30, max_elements = 65536;
     int clear_pass = 0;
     char err[256] = "";
@@ -508,6 +533,7 @@ static int handle_feeds_update(http_request_t *req, http_response_t *res, void *
                            table, sizeof(table), trust, sizeof(trust),
                            &enabled, &refresh, &timeout, &max_elements,
                            auth_user, sizeof(auth_user), auth_pass, sizeof(auth_pass),
+                           auth_header, sizeof(auth_header),
                            &clear_pass, err, sizeof(err)) != 0) {
         json_free(existing);
         db_pool_release(pool, conn);
@@ -518,28 +544,30 @@ static int handle_feeds_update(http_request_t *req, http_response_t *res, void *
     MYSQL_STMT *upd = db_prepare(conn,
         "UPDATE threat_feeds SET name=?,kind=?,source=?,set_type=?,set_name=?,"
         "target_family=?,target_table=?,trust=?,enabled=?,refresh_seconds=?,"
-        "timeout_seconds=?,max_elements=?,auth_username=?,auth_password=? "
-        "WHERE id=? AND tenant_id=?");
+        "timeout_seconds=?,max_elements=?,auth_username=?,auth_password=?,"
+        "auth_header=? WHERE id=? AND tenant_id=?");
     int rc = -1, dup = 0;
     if (upd) {
         char *p_name = name, *p_kind = kind, *p_source = source;
         char *p_set_type = set_type, *p_set_name = set_name;
         char *p_family = family, *p_table = table, *p_trust = trust;
         char *p_auth_user = auth_user, *p_auth_pass = auth_pass;
+        char *p_auth_header = auth_header;
         if (clear_pass) {
             rc = db_stmt_exec(upd, 2, &p_name, 2, &p_kind, 2, &p_source,
                               2, &p_set_type, 2, &p_set_name, 2, &p_family,
                               2, &p_table, 2, &p_trust,
                               1, &enabled, 1, &refresh, 1, &timeout,
                               1, &max_elements, 2, &p_auth_user, 0,
-                              1, &id, 1, &tid);
+                              2, &p_auth_header, 1, &id, 1, &tid);
         } else {
             rc = db_stmt_exec(upd, 2, &p_name, 2, &p_kind, 2, &p_source,
                               2, &p_set_type, 2, &p_set_name, 2, &p_family,
                               2, &p_table, 2, &p_trust,
                               1, &enabled, 1, &refresh, 1, &timeout,
                               1, &max_elements, 2, &p_auth_user,
-                              2, &p_auth_pass, 1, &id, 1, &tid);
+                              2, &p_auth_pass, 2, &p_auth_header,
+                              1, &id, 1, &tid);
         }
         if (rc != 0 && mysql_stmt_errno(upd) == 1062) dup = 1;
         db_stmt_close(upd);
@@ -603,7 +631,7 @@ static int handle_feeds_fetch(http_request_t *req, http_response_t *res, void *u
     /* Copy the fetch-relevant fields out before releasing the row JSON: the
        pointers inside it would dangle across the network I/O below. */
     char kind[16] = "", source[1025] = "", auth_user[129] = "", auth_pass[256] = "";
-    char etag[256] = "", lm[256] = "", set_type[32] = "";
+    char etag[256] = "", lm[256] = "", set_type[32] = "", auth_header[33] = "";
     snprintf(kind, sizeof(kind), "%s", json_get_string(row, "kind", "url"));
     snprintf(source, sizeof(source), "%s", json_get_string(row, "source", ""));
     snprintf(auth_user, sizeof(auth_user), "%s", json_get_string(row, "auth_username", ""));
@@ -611,12 +639,14 @@ static int handle_feeds_fetch(http_request_t *req, http_response_t *res, void *u
     snprintf(etag, sizeof(etag), "%s", json_get_string(row, "etag", ""));
     snprintf(lm, sizeof(lm), "%s", json_get_string(row, "last_modified", ""));
     snprintf(set_type, sizeof(set_type), "%s", json_get_string(row, "set_type", "ipv4_addr"));
+    snprintf(auth_header, sizeof(auth_header), "%s", json_get_string(row, "auth_header", ""));
     feed_fetch_opts_t opts;
     memset(&opts, 0, sizeof(opts));
     opts.kind = kind;
     opts.source = source;
     opts.auth_username = auth_user[0] ? auth_user : NULL;
     opts.auth_password = auth_pass[0] ? auth_pass : NULL;
+    opts.auth_header = auth_header[0] ? auth_header : NULL;
     opts.etag = etag[0] ? etag : NULL;
     opts.last_modified = lm[0] ? lm : NULL;
     opts.timeout_seconds = (int)json_get_number(row, "timeout_seconds", 30);

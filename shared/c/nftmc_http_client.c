@@ -90,8 +90,13 @@ int nftmc_resolve_public_host(const char *host, char *ip_out, size_t cap,
         set_err(err, errcap, "invalid host");
         return -1;
     }
-    /* Literal address: classify directly (URL parsing strips IPv6 brackets). */
-    if (strchr(host, ':') != NULL || strchr(host, '.') != NULL) {
+    /* Literal address: classify directly (URL parsing strips IPv6 brackets).
+       Only true IP literals take this path — hostnames with dots (e.g.
+       "example.com") must still go through getaddrinfo below. */
+    struct in_addr lit4;
+    struct in6_addr lit6;
+    if (inet_pton(AF_INET, host, &lit4) == 1 ||
+        inet_pton(AF_INET6, host, &lit6) == 1) {
         if (!nftmc_ip_is_public(host)) {
             set_err(err, errcap, "address is not publicly routable");
             return -1;
@@ -359,6 +364,85 @@ void nftmc_http_response_free(nftmc_http_response_t *res) {
     memset(res, 0, sizeof(*res));
 }
 
+/* Read one CRLF-terminated chunk-size line (extensions after ';' ignored). */
+static int read_chunked_line(nftmc_conn_t *conn, char *buf, size_t cap) {
+    size_t used = 0;
+    for (;;) {
+        char c;
+        ssize_t n = nftmc_conn_read(conn, &c, 1);
+        if (n <= 0) return -1;
+        if (c == '\n') break;
+        if (c != '\r') {
+            if (used + 1 >= cap) return -1;
+            buf[used++] = c;
+        }
+    }
+    buf[used] = '\0';
+    return 0;
+}
+
+/* Decode a chunked transfer-encoded body, bounded by `limit` bytes. */
+static int read_chunked_body(nftmc_conn_t *conn, size_t limit,
+                             char **out, size_t *out_len,
+                             char *err, size_t errcap) {
+    size_t cap = 4096, len = 0;
+    char *buf = malloc(cap);
+    if (!buf) {
+        set_err(err, errcap, "out of memory");
+        return -1;
+    }
+    for (;;) {
+        char line[64];
+        if (read_chunked_line(conn, line, sizeof(line)) != 0) {
+            free(buf);
+            set_err(err, errcap, "truncated chunk size");
+            return -1;
+        }
+        char *semi = strchr(line, ';');
+        if (semi) *semi = '\0';
+        unsigned long size = strtoul(line, NULL, 16);
+        if (size == 0) break;
+        if (size > limit - len) {
+            free(buf);
+            set_err(err, errcap, "response body too large");
+            return -1;
+        }
+        if (len + size + 1 > cap) {
+            size_t ncap = cap;
+            while (ncap < len + size + 1) ncap *= 2;
+            char *nbuf = realloc(buf, ncap);
+            if (!nbuf) {
+                free(buf);
+                set_err(err, errcap, "out of memory");
+                return -1;
+            }
+            buf = nbuf;
+            cap = ncap;
+        }
+        size_t off = 0;
+        while (off < size) {
+            ssize_t n = nftmc_conn_read(conn, buf + len + off, size - off);
+            if (n <= 0) {
+                free(buf);
+                set_err(err, errcap, "truncated chunk body");
+                return -1;
+            }
+            off += (size_t)n;
+        }
+        len += (size_t)size;
+        char crlf[2];
+        if (nftmc_conn_read(conn, crlf, 2) <= 0) {
+            free(buf);
+            set_err(err, errcap, "truncated chunk terminator");
+            return -1;
+        }
+    }
+    buf[len] = '\0';
+    *out = buf;
+    *out_len = len;
+    return 0;
+}
+
 int nftmc_http_request(const char *url, const char *method,
                        const char *extra_headers,
                        const void *body, size_t body_len,
@@ -504,15 +588,48 @@ int nftmc_http_request(const char *url, const char *method,
         res->last_modified = strndup(lm, lmlen);
     }
 
-    /* Reject ambiguous or unsupported framing instead of misreading it. */
+    /* Reject ambiguous framing; support chunked transfer encoding. */
     int cl_invalid = 0;
     long content_length = parse_content_length(headers, &cl_invalid);
-    if (cl_invalid || find_header(headers, "Transfer-Encoding")) {
-        set_err(err, errcap, "invalid or unsupported response framing "
+    const char *te = find_header(headers, "Transfer-Encoding");
+    int chunked = 0;
+    if (te) {
+        char telower[64];
+        size_t tn = strcspn(te, "\r\n");
+        if (tn >= sizeof(telower)) tn = sizeof(telower) - 1;
+        for (size_t i = 0; i < tn; i++)
+            telower[i] = (char)tolower((unsigned char)te[i]);
+        telower[tn] = '\0';
+        if (strstr(telower, "chunked")) {
+            chunked = 1;
+        } else {
+            set_err(err, errcap, "unsupported Transfer-Encoding");
+            free(headers);
+            nftmc_conn_close(&conn);
+            return -1;
+        }
+    }
+    if (cl_invalid || (chunked && content_length >= 0)) {
+        set_err(err, errcap, "invalid or ambiguous response framing "
                              "(duplicate/invalid Content-Length or Transfer-Encoding)");
         free(headers);
         nftmc_conn_close(&conn);
         return -1;
+    }
+    if (chunked) {
+        size_t limit = max_response ? max_response : HC_MAX_BODY;
+        char *cbody = NULL;
+        size_t clen = 0;
+        if (read_chunked_body(&conn, limit, &cbody, &clen, err, errcap) != 0) {
+            free(headers);
+            nftmc_conn_close(&conn);
+            return -1;
+        }
+        free(headers);
+        nftmc_conn_close(&conn);
+        res->body = cbody;
+        res->body_len = clen;
+        return 0;
     }
     size_t need = content_length >= 0 ? (size_t)content_length : 0;
     if (max_response && ((content_length >= 0 && need > max_response) ||

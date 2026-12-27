@@ -248,9 +248,19 @@ int feed_parse_elements(const char *set_type, const char *text, size_t len,
             } else {
                 memcpy(line, text + pos + start, trimmed);
                 line[trimmed] = '\0';
+                /* Strip inline comments ("; description" in Spamhaus-style
+                   feeds, "#" elsewhere) and re-trim. */
+                char *comment = strpbrk(line, ";#");
+                if (comment) {
+                    *comment = '\0';
+                    size_t cl = strlen(line);
+                    while (cl && isspace((unsigned char)line[cl - 1])) line[--cl] = '\0';
+                }
                 /* Feeds carry addresses/CIDRs, not ranges; normalize with the
                    interval rules so CIDRs are accepted, but reject '-' lines. */
-                if (strchr(line, '-')) {
+                if (!*line) {
+                    /* comment-only line: ignore */
+                } else if (strchr(line, '-')) {
                     stats->rejected++;
                 } else if (nft_set_element_normalize(set_type, 1, line, norm,
                                                      sizeof(norm)) != 0) {

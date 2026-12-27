@@ -17,7 +17,8 @@ typedef struct {
     const char *source;        /* URL, file path or resolver domain list */
     const char *set_type;      /* ipv4_addr / ipv6_addr (resolver family filter) */
     const char *auth_username; /* optional basic-auth user */
-    const char *auth_password; /* optional basic-auth password */
+    const char *auth_password; /* optional basic-auth password or header value */
+    const char *auth_header;   /* optional static header name (only "Auth-Key") */
     const char *etag;          /* optional If-None-Match value */
     const char *last_modified; /* optional If-Modified-Since value */
     int timeout_seconds;       /* connect+read budget; <=0 uses default 30 */
