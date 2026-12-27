@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Threat-intel operator runbook (`docs/RUNBOOK-THREAT-INTEL.md`): provider
+  setup (Spamhaus DROP, abuse.ch Auth-Key, resolver feeds), fetch/revision/
+  apply/allowlist operations, rollout + auto-rollback workflow, v0.10.0
+  upgrade steps, troubleshooting table and telemetry reference.
 - Threat-intel telemetry design spike (`docs/TELEMETRY.md`): nftables does
   not support per-element hit counters (verified with nft 1.1.x); documents a
   50k-element polling benchmark (~0.4-0.6 s per `nft -j list`, <1 MB), an
