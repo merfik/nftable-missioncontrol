@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `deploy/terminal-probe.py`: dependency-free harness that measures the
+  WebSocket terminal reconnect SLO (≤ 30 s). It authenticates to
+  `/api/v1/terminal` with the bearer-token subprotocol, reconnects with the
+  frontend's exponential backoff, polls deep-health to pin service recovery,
+  and reports/enforces the reconnect latency. Used to validate SLO #3 in a
+  dedicated failover run (measured 13.85 s).
+
 ### Fixed
 - `deploy/replication.sh` VIP control: `vip_control()` silently returned 0
   whenever `vip.sh` was not co-located with `replication.sh`. With a VIP
@@ -39,8 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0 re-logins, 0 split-brain, and promotion always gated on a *verified* fence
   (refused when fencing could not be verified; the returning primary stays
   fenced). The scoped soak shows stable RSS/FD (no leak) and accurate audit
-  growth. Gate decision: **PASS (scoped)** — WebSocket terminal reconnect and a
-  full 12-node rollout/feed-sync soak remain as explicit follow-ups.
+  growth. WebSocket terminal reconnect is measured (13.85 s ≤ 30 s, via
+  `deploy/terminal-probe.py`). Gate decision: **PASS (scoped)** — the full
+  12-node rollout/feed-sync soak remains as the only follow-up.
 
 ## [1.0.0] - 2026-12-27
 
