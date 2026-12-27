@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Documentation cleanup: `PLAN.md` status banner reconciled with the shipped
+  v1.0.0 design (no Go/agent; named sets, feeds, signed audit, packaging and
+  opt-in fence-gated failover/replication tooling), and a
+  `docs/CHAOS-SOAK-REPORT.md` template published for the pending tier3-dc HA
+  gate run.
 - Security sign-off (`docs/SECURITY-SIGNOFF.md`) plus a deterministic feed
   parser fuzz suite (`test_feed_fuzz`, ~13k checks): malformed corpus and
   random mutations of feed text, allowlists, sources, basic-auth and document

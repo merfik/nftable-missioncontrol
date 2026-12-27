@@ -1,13 +1,23 @@
 # nftable-missioncontrol v2 - Full Server Management Platform
 
-> **Status (2026-12):** This is the original v2 plan. It is superseded by
-> [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The shipped design is a single
-> C `nftmc-api` plus modules, a vanilla-JS frontend, and a certificate-based
-> cluster in which the main panel proxies to each node's own API over mTLS -
-> **no Go services and no agent**. Terminal, logs, diagnostics, RBAC, audit,
-> cluster registry/proxy/health, manual promotion and remote terminals are
-> implemented (custom WebSocket terminal, not xterm.js). Keepalived/VRRP,
-> automatic failover and database replication remain out of scope.
+> **Status (v1.0.0, 2026-12):** This is the original v2 plan and is kept for
+> history; it is superseded by [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+> and [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md). The shipped design is a
+> single C `nftmc-api` plus modules, a vanilla-JS frontend, and a
+> certificate-based cluster in which the main panel proxies to each node's own
+> API over mTLS - **no Go services and no agent** (the "agent"/"cluster-api"
+> phases below were never built as described).
+>
+> Shipped through v1.0.0: terminal, logs, diagnostics, RBAC, audit, cluster
+> registry/proxy/health, manual promotion and remote terminals; first-class
+> named nftables sets with apply/rollback; threat-intel feeds with rollout
+> distribution, auto-rollback and signed audit exports; native Debian 13
+> `.deb` packaging; version-gated migrations. Opt-in, fence-gated automatic
+> failover and database replication tooling now exists
+> (`deploy/auto-failover.sh`, `fence.sh`, `replication.sh`, `vip.sh`) and is
+> **disabled by default**; the HA chaos/soak gate is defined in
+> [docs/FAILOVER-SLO.md](docs/FAILOVER-SLO.md) and pending a tier3-dc lab run.
+> Keepalived/VRRP remains optional tooling, not a default.
 
 ## Vision
 Single-pane-of-glass web UI for managing multiple Linux servers: firewall (nftables), network, systemd, logs, terminal, diagnostics. HA/failover control panel.
