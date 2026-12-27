@@ -21,7 +21,8 @@
 
 #define MAX_HEADERS 64
 #define MAX_HEADER_LEN 4096
-#define MAX_BODY_LEN (1024 * 1024)
+/* 16 MiB: enough for a maximum-size named set document (65536 elements). */
+#define MAX_BODY_LEN (16 * 1024 * 1024)
 
 static int write_all(int fd, const char *buf, size_t len);
 

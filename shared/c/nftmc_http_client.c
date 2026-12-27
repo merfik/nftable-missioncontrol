@@ -12,7 +12,8 @@
 #include <sys/socket.h>
 
 #define HC_MAX_HEADER (64 * 1024)
-#define HC_MAX_BODY (4 * 1024 * 1024)
+/* Must match the API server's request limit (named set documents). */
+#define HC_MAX_BODY (16 * 1024 * 1024)
 
 static void set_err(char *err, size_t cap, const char *msg) {
     if (!err || cap == 0) return;

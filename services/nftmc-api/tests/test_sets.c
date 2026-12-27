@@ -288,6 +288,19 @@ int main(void) {
     expect_elem_bad("ipv4_addr", 0, "");
     expect_elem_bad("ipv4_addr", 0, NULL);
     expect_elem_bad("bogus", 0, "10.0.0.1");
+    /* malformed CIDR / boundary corpus */
+    expect_elem_bad("ipv4_addr", 1, "10.0.0.1/");
+    expect_elem_bad("ipv4_addr", 1, "/24");
+    expect_elem_bad("ipv4_addr", 1, "10.0.0.1/ 24");
+    expect_elem_bad("ipv4_addr", 1, "10.0.0.1/+24");
+    expect_elem_bad("ipv4_addr", 1, "10.0.0.1/24; drop");
+    expect_elem_bad("ipv4_addr", 1, "010.0.0.1");
+    expect_elem_bad("ipv4_addr", 1, "10.0.0.1.5");
+    expect_elem_bad("ipv4_addr", 1, "10.0.0.1-");
+    expect_elem_bad("ipv4_addr", 1, "-10.0.0.1");
+    expect_elem_bad("ipv4_addr", 1, "10.0.0.1--10.0.0.2");
+    expect_elem_bad("ipv4_addr", 1, "10.0.0.1\x01");
+    expect_elem_bad("ipv4_addr", 1, "10.0.0.1\x7f");
 
     /* ---- IPv6 elements ---- */
     expect_elem("ipv6_addr", 0, "2001:DB8::1", "2001:db8::1");
@@ -302,6 +315,14 @@ int main(void) {
     expect_elem_bad("ipv6_addr", 0, "2001:db8:::1");
     expect_elem_bad("ipv6_addr", 0, "2001:db8::1; drop");
     expect_elem_bad("ipv6_addr", 0, "not-an-address");
+    expect_elem_bad("ipv6_addr", 1, "2001:db8::1/");
+    expect_elem_bad("ipv6_addr", 1, "/64");
+    expect_elem_bad("ipv6_addr", 1, "2001:db8::1/ 64");
+    expect_elem_bad("ipv6_addr", 1, "2001:db8::1/-1");
+    expect_elem_bad("ipv6_addr", 0, "[2001:db8::1]");
+    expect_elem_bad("ipv6_addr", 0, "fe80::1%eth0");
+    expect_elem_bad("ipv6_addr", 1, "2001:db8::1-");
+    expect_elem_bad("ipv6_addr", 1, "-2001:db8::1");
 
     /* ---- inet_service elements ---- */
     expect_elem("inet_service", 0, "22", "22");
@@ -317,6 +338,11 @@ int main(void) {
     expect_elem_bad("inet_service", 1, "2000-1000");
     expect_elem_bad("inet_service", 1, "1-2-3");
     expect_elem_bad("inet_service", 0, "");
+    expect_elem_bad("inet_service", 1, "-80");
+    expect_elem_bad("inet_service", 1, "80-");
+    expect_elem_bad("inet_service", 1, "+80");
+    expect_elem_bad("inet_service", 0, "443/tcp");
+    expect_elem_bad("inet_service", 1, "65535-65536");
     {
         char longnum[160];
         memset(longnum, '9', sizeof(longnum) - 1);
@@ -335,6 +361,10 @@ int main(void) {
     expect_elem_bad("inet_proto", 0, "bogus");
     expect_elem_bad("inet_proto", 0, "tcp; drop");
     expect_elem_bad("inet_proto", 0, "");
+    expect_elem_bad("inet_proto", 0, "-1");
+    expect_elem_bad("inet_proto", 0, "+1");
+    expect_elem_bad("inet_proto", 0, "tcp/udp");
+    expect_elem_bad("inet_proto", 0, "tcp4");
 
     /* ---- ether_addr elements ---- */
     expect_elem("ether_addr", 0, "00:11:22:33:44:AA", "00:11:22:33:44:aa");
@@ -343,6 +373,9 @@ int main(void) {
     expect_elem_bad("ether_addr", 0, "00-11-22-33-44-55");
     expect_elem_bad("ether_addr", 0, "gg:11:22:33:44:55");
     expect_elem_bad("ether_addr", 0, "00:11:22:33:44:55; drop");
+    expect_elem_bad("ether_addr", 0, "00:11:22:33:44:5");
+    expect_elem_bad("ether_addr", 0, "00:11:22:33:44:55/24");
+    expect_elem_bad("ether_addr", 0, "00:11:22:33:44:5g");
 
     /* ---- definitions ---- */
     expect_def("{\"name\":\"blocked4\",\"type\":\"ipv4_addr\",\"flags\":[\"interval\"],"
@@ -356,6 +389,66 @@ int main(void) {
                "[{\"value\":\"10.0.0.1\",\"timeout\":null},{\"value\":\"10.0.0.2\",\"timeout\":300}]");
     expect_def("{\"name\":\"empty\",\"type\":\"ipv6_addr\"}", 0, "", 0, "[]");
     expect_def("{\"name\":\"empty2\",\"type\":\"ipv6_addr\",\"elements\":[]}", 0, "", 0, "[]");
+
+    /* adjacent intervals are valid, overlapping intervals are rejected */
+    expect_def("{\"name\":\"adj4\",\"type\":\"ipv4_addr\",\"flags\":[\"interval\"],"
+               "\"elements\":[{\"value\":\"10.0.0.1-10.0.0.5\"},"
+               "{\"value\":\"10.0.0.6-10.0.0.10\"}]}", 0, "interval", 0,
+               "[{\"value\":\"10.0.0.1-10.0.0.5\",\"timeout\":null},"
+               "{\"value\":\"10.0.0.6-10.0.0.10\",\"timeout\":null}]");
+    expect_def("{\"name\":\"adjcidr\",\"type\":\"ipv4_addr\",\"flags\":[\"interval\"],"
+               "\"elements\":[{\"value\":\"10.0.0.0/25\"},"
+               "{\"value\":\"10.0.0.128/25\"}]}", 0, "interval", 0, NULL);
+    expect_def("{\"name\":\"all4\",\"type\":\"ipv4_addr\",\"flags\":[\"interval\"],"
+               "\"elements\":[{\"value\":\"0.0.0.0/0\"}]}", 0, "interval", 0, NULL);
+    expect_def("{\"name\":\"adjport\",\"type\":\"inet_service\",\"flags\":[\"interval\"],"
+               "\"elements\":[{\"value\":\"1000-2000\"},"
+               "{\"value\":\"2001-3000\"}]}", 0, "interval", 0, NULL);
+    expect_def("{\"name\":\"adj6\",\"type\":\"ipv6_addr\",\"flags\":[\"interval\"],"
+               "\"elements\":[{\"value\":\"2001:db8::/64\"},"
+               "{\"value\":\"2001:db8:0:1::/64\"}]}", 0, "interval", 0, NULL);
+    expect_def("{\"name\":\"disjoint_timeouts\",\"type\":\"ipv4_addr\","
+               "\"flags\":[\"interval\",\"timeout\"],\"timeout\":60,"
+               "\"elements\":[{\"value\":\"10.0.0.1/24\",\"timeout\":300},"
+               "{\"value\":\"10.0.1.1\",\"timeout\":null}]}", 0, "interval,timeout", 60, NULL);
+    expect_def("{\"name\":\"over4\",\"type\":\"ipv4_addr\",\"flags\":[\"interval\"],"
+               "\"elements\":[{\"value\":\"10.0.0.1-10.0.0.5\"},"
+               "{\"value\":\"10.0.0.5-10.0.0.10\"}]}", -1, NULL, 0, NULL);
+    expect_def("{\"name\":\"over4b\",\"type\":\"ipv4_addr\",\"flags\":[\"interval\"],"
+               "\"elements\":[{\"value\":\"10.0.0.0/24\"},"
+               "{\"value\":\"10.0.0.1\"}]}", -1, NULL, 0, NULL);
+    expect_def("{\"name\":\"over4c\",\"type\":\"ipv4_addr\",\"flags\":[\"interval\"],"
+               "\"elements\":[{\"value\":\"10.0.0.0/24\"},"
+               "{\"value\":\"10.0.0.128/25\"}]}", -1, NULL, 0, NULL);
+    expect_def("{\"name\":\"over4all\",\"type\":\"ipv4_addr\",\"flags\":[\"interval\"],"
+               "\"elements\":[{\"value\":\"0.0.0.0/0\"},"
+               "{\"value\":\"10.0.0.1\"}]}", -1, NULL, 0, NULL);
+    expect_def("{\"name\":\"overport\",\"type\":\"inet_service\",\"flags\":[\"interval\"],"
+               "\"elements\":[{\"value\":\"1000-2000\"},"
+               "{\"value\":\"2000-3000\"}]}", -1, NULL, 0, NULL);
+    expect_def("{\"name\":\"overportb\",\"type\":\"inet_service\",\"flags\":[\"interval\"],"
+               "\"elements\":[{\"value\":\"80\"},"
+               "{\"value\":\"1-100\"}]}", -1, NULL, 0, NULL);
+    expect_def("{\"name\":\"over6\",\"type\":\"ipv6_addr\",\"flags\":[\"interval\"],"
+               "\"elements\":[{\"value\":\"2001:db8::/32\"},"
+               "{\"value\":\"2001:db8:1::1\"}]}", -1, NULL, 0, NULL);
+    expect_def("{\"name\":\"over6b\",\"type\":\"ipv6_addr\",\"flags\":[\"interval\"],"
+               "\"elements\":[{\"value\":\"2001:db8::1-2001:db8::10\"},"
+               "{\"value\":\"2001:db8::10-2001:db8::20\"}]}", -1, NULL, 0, NULL);
+    /* semantically duplicate values are rejected after normalization */
+    expect_def("{\"name\":\"dup4\",\"type\":\"ipv4_addr\",\"flags\":[\"interval\"],"
+               "\"elements\":[{\"value\":\"10.0.0.77/24\"},"
+               "{\"value\":\"10.0.0.0/24\"}]}", -1, NULL, 0, NULL);
+    expect_def("{\"name\":\"dup6\",\"type\":\"ipv6_addr\","
+               "\"elements\":[{\"value\":\"2001:0db8::1\"},"
+               "{\"value\":\"2001:db8::1\"}]}", -1, NULL, 0, NULL);
+    expect_def("{\"name\":\"dupport\",\"type\":\"inet_service\","
+               "\"elements\":[{\"value\":\"00443\"},{\"value\":\"443\"}]}", -1, NULL, 0, NULL);
+    expect_def("{\"name\":\"dupproto\",\"type\":\"inet_proto\","
+               "\"elements\":[{\"value\":\"TCP\"},{\"value\":\"tcp\"}]}", -1, NULL, 0, NULL);
+    expect_def("{\"name\":\"dupmac\",\"type\":\"ether_addr\","
+               "\"elements\":[{\"value\":\"00:11:22:33:44:AA\"},"
+               "{\"value\":\"00:11:22:33:44:aa\"}]}", -1, NULL, 0, NULL);
 
     /* invalid definitions */
     const char *bad_defs[] = {
@@ -405,6 +498,13 @@ int main(void) {
         checks++;
         if (nft_set_validate_definition(def, NULL, NULL, 0, NULL, err, sizeof(err)) == 0) {
             printf("FAIL: over-limit element count accepted\n");
+            failures++;
+        }
+        /* Element diff helpers enforce the same cap. */
+        nft_elem_diff_t ed;
+        checks++;
+        if (nft_set_diff_elements(arr, arr, &ed) == 0) {
+            printf("FAIL: over-limit element diff accepted\n");
             failures++;
         }
         json_free(def);

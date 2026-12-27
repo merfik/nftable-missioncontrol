@@ -145,6 +145,11 @@ Versions 1 (pre-named-sets) and 2 are accepted. Imported sets upsert by name,
 store a new immutable revision snapshot in `nft_set_revisions`, and record
 `created_by`. Response:
 `{"success":true,"replaced":bool,"tables":N,"chains":N,"rules":N,"sets":N}`.
+Set definitions reject overlapping intervals locally for `interval` sets
+(adjacent ranges stay valid), duplicate values after normalization, more than
+65536 elements and values longer than 127 bytes. API request bodies and
+panel/node HTTP client transfers are capped at 16 MiB (shipped nginx vhosts
+set `client_max_body_size 16m`).
 
 ### Apply / backup / restore / rollback
 
