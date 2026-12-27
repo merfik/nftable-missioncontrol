@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Failover SLO and chaos-matrix gate (`docs/FAILOVER-SLO.md`): defines the
+  measured targets (sessions survive with 0 re-logins, API interruption ≤ 10 s,
+  terminal reconnect ≤ 30 s, zero split-brain, zero duplicate writes) and the
+  four-scenario chaos matrix. `deploy/failover-probe.sh` is the synthetic
+  probe loop that enforces the SLO (max success gap + session survival) and
+  emits JSONL for the published report.
 - Version-gated migration runner: `deploy/schema_migrations` records applied
   migrations so `install.sh` upgrades deterministically and is re-runnable;
   existing databases get an automatic compressed pre-upgrade backup in
