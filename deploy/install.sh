@@ -66,7 +66,18 @@ done
 
 [[ "$ROLE" == "main" || "$ROLE" == "node" ]] || die "--role must be 'main' or 'node'"
 [[ $EUID -eq 0 ]] || die "Run as root: sudo $0 $*"
-[[ -f "$PKG_ROOT/CMakeLists.txt" ]] || die "Source tree not found at $PKG_ROOT"
+
+# Source-tree install (git checkout / source tarball) compiles nftmc-api from
+# source. The .deb package ships a prebuilt binary plus its deploy/web trees
+# under /usr/share/nftmc, so also accept that layout and skip the build.
+SOURCE_TREE=0
+if [[ -f "$PKG_ROOT/CMakeLists.txt" ]]; then
+    SOURCE_TREE=1
+elif [[ -x /opt/nftmc/bin/nftmc-api || -d "$PKG_ROOT/web" ]]; then
+    SOURCE_TREE=0
+else
+    die "Source tree not found at $PKG_ROOT (and no prebuilt binary at /opt/nftmc/bin/nftmc-api)"
+fi
 
 if [[ -r /etc/os-release ]]; then
     # shellcheck disable=SC1091
@@ -160,19 +171,26 @@ mariadb -u root -e "GRANT SLAVE MONITOR ON *.* TO 'nftmc'@'localhost';" 2>/dev/n
     || log_info "SLAVE MONITOR grant skipped (unsupported MariaDB version)"
 
 # ---------- build & install ----------
-log_info "Building nftmc-api from source..."
-BUILD_DIR="$PKG_ROOT/build-install"
-cmake -S "$PKG_ROOT" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
-cmake --build "$BUILD_DIR" -j"$(nproc)"
-BIN="$BUILD_DIR/services/nftmc-api/nftmc-api"
-[[ -x "$BIN" ]] || die "Build did not produce $BIN"
+if [[ $SOURCE_TREE -eq 1 ]]; then
+    log_info "Building nftmc-api from source..."
+    BUILD_DIR="$PKG_ROOT/build-install"
+    cmake -S "$PKG_ROOT" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$BUILD_DIR" -j"$(nproc)"
+    BIN="$BUILD_DIR/services/nftmc-api/nftmc-api"
+    [[ -x "$BIN" ]] || die "Build did not produce $BIN"
 
-if [[ -x /opt/nftmc/bin/nftmc-api ]]; then
-    cp -a /opt/nftmc/bin/nftmc-api /opt/nftmc/bin/nftmc-api.bak
-    log_info "Previous binary saved as /opt/nftmc/bin/nftmc-api.bak"
+    if [[ -x /opt/nftmc/bin/nftmc-api ]]; then
+        cp -a /opt/nftmc/bin/nftmc-api /opt/nftmc/bin/nftmc-api.bak
+        log_info "Previous binary saved as /opt/nftmc/bin/nftmc-api.bak"
+    fi
+    install -m 0750 -o nftmc -g nftmc "$BIN" /opt/nftmc/bin/nftmc-api
+    rm -rf "$BUILD_DIR"
+else
+    log_info "Using prebuilt binary shipped with the .deb package"
+    [[ -x /opt/nftmc/bin/nftmc-api ]] || die "Prebuilt binary missing at /opt/nftmc/bin/nftmc-api"
+    chown nftmc:nftmc /opt/nftmc/bin/nftmc-api
+    chmod 0750 /opt/nftmc/bin/nftmc-api
 fi
-install -m 0750 -o nftmc -g nftmc "$BIN" /opt/nftmc/bin/nftmc-api
-rm -rf "$BUILD_DIR"
 
 # ---------- configuration ----------
 log_info "Installing configuration..."
