@@ -324,6 +324,13 @@ user's sessions. The last admin and your own account cannot be deleted.
 `diff.status` holds the HTTP status of the audited request (e.g. `403`, `400`
 for a failed nft validation, `429` for rate-limited logins).
 
+Since v1.0.0 the audit log is **hash chained**: each row stores `prev_hash`
+and `row_hash` (SHA-256 over the previous hash plus the row's id, actor,
+action, targets, IP, diff and timestamp), so tampering with or reordering rows
+breaks the chain. Rows written before the upgrade are chained by
+`nftmc-api --audit-backfill`. Signed exports build on this chain (see
+`docs/RUNBOOK-THREAT-INTEL.md` / the audit export endpoint).
+
 ## Metrics (admin only)
 
 **GET** `/metrics` → Prometheus text exposition format (`text/plain`,

@@ -207,10 +207,13 @@ CREATE TABLE IF NOT EXISTS audit_log (
   target_id VARCHAR(64),
   ip VARCHAR(45),
   diff JSON,
+  prev_hash CHAR(64) NULL,
+  row_hash CHAR(64) NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
-  INDEX idx_audit_tenant_time (tenant_id, created_at)
+  INDEX idx_audit_tenant_time (tenant_id, created_at),
+  INDEX idx_audit_chain (id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS servers (

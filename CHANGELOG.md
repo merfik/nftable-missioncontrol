@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Hash-chained audit log (`migrate_v14_audit_hash_chain.sql`): every
+  `audit_log` row stores `prev_hash`/`row_hash` (SHA-256 over the previous
+  hash, row id/actor/action/targets/IP/diff/timestamp), maintained under a
+  chain mutex on every write. `nftmc-api --audit-backfill` chains pre-existing
+  rows in id order; the chain is contiguous and tamper-evident (foundation for
+  signed audit exports).
 - Native Debian 13 `.deb` packaging verified end to end and documented
   (`docs/DEBIAN-PACKAGE.md`): build → install → verify → upgrade → uninstall.
   `deploy/install.sh` now detects the packaged layout (`/usr/share/nftmc` with

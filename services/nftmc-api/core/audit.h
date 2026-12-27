@@ -25,4 +25,18 @@ void audit_request(http_request_t *req, int status, const char *response_body, v
 void audit_login_attempt(db_pool_t *pool, http_request_t *req, const char *username,
                          int user_id, int tenant_id, int status);
 
+/*
+ * Hash-chain helpers (v1.0.0). audit_row_hash() is pure and deterministic so
+ * it can be unit tested; audit_write() maintains the chain on every insert and
+ * audit_backfill() chains pre-existing rows.
+ */
+void audit_row_hash(const char *prev_hash, long long id, int tenant_id,
+                    int user_id, const char *action, const char *target_type,
+                    const char *target_id, const char *ip, const char *diff,
+                    const char *created_at, char *out, size_t cap);
+
+/* Chain every audit_log row whose row_hash is NULL, in id order. Returns 0 on
+   success, -1 with err. */
+int audit_backfill(db_pool_t *pool, char *err, size_t errcap);
+
 #endif
