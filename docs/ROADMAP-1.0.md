@@ -1,7 +1,7 @@
 # Roadmap to v1.0.0
 
-Status as of **v0.10.0** (2026-12-27). This roadmap tracks the milestones between
-v0.10.0 and the v1.0.0 GA release; every milestone has an explicit validation
+Status as of **v1.0.0** (2026-12-27). This roadmap tracks the milestones up to
+the v1.0.0 GA release; the HA chaos/soak gate remains pending a tier3-dc run. every milestone has an explicit validation
 gate run against the [dc3lab-mc](https://github.com/merfik/dc3lab-mc) lab
 harness (tier3-dc unless noted). Tracking issues and detailed tasks live in the
 [issue tracker](https://github.com/merfik/nftable-missioncontrol/issues) and
@@ -53,6 +53,14 @@ Shipped in v0.10.0:
   polish (enable/disable, freshness/error badges, revision deltas), hit-count
   telemetry design spike + 50k benchmark and the threat-intel operator
   runbook
+
+Shipped in v1.0.0:
+
+- Native Debian 13 `.deb` packaging, hash-chained + signed audit exports,
+  version-gated migration runner with pre-upgrade backup, failover SLO +
+  chaos/probe tooling, feed parser fuzz + security sign-off, and
+  documentation reconciliation. The 12-node chaos matrix + soak gate is
+  defined and pending a tier3-dc lab run.
 
 ---
 
@@ -168,6 +176,9 @@ allowlist holds; RSS/memory caps asserted on 512 MB–1 GB node VMs.
 ---
 
 ## v1.0.0 — GA
+
+**Status:** software released 2026-12-27; HA chaos/soak gate pending a
+tier3-dc lab run (see docs/FAILOVER-SLO.md and docs/CHAOS-SOAK-REPORT.md).
 
 **Goal:** production-ready packaging, auditability, upgrades and chaos-tested
 HA.
