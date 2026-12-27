@@ -1,7 +1,7 @@
 # Roadmap to v1.0.0
 
-Status as of **v0.9.0** (2026-12-27). This roadmap tracks the milestones between
-v0.9.0 and the v1.0.0 GA release; every milestone has an explicit validation
+Status as of **v0.9.5** (2026-12-27). This roadmap tracks the milestones between
+v0.9.5 and the v1.0.0 GA release; every milestone has an explicit validation
 gate run against the [dc3lab-mc](https://github.com/merfik/dc3lab-mc) lab
 harness (tier3-dc unless noted). Tracking issues and detailed tasks live in the
 [issue tracker](https://github.com/merfik/nftable-missioncontrol/issues) and
@@ -38,6 +38,14 @@ Shipped in v0.9.0:
 - Named-set hardening and deterministic fuzz tests
 - Web terminal paste/framing/close hardening (bracketed paste, fragmented
   messages, PTY backlog, CLOSE status codes)
+
+Shipped in v0.9.5:
+
+- Threat-intel feed core: storage/revisions, SSRF-safe fetchers, pure parser
+  with never-block filtering, admin CRUD/fetch/revision/rollback API,
+  rollout apply through the canary rollout engine, tenant allowlists,
+  domain resolver feeds and provider connectors (Spamhaus DROP, abuse.ch
+  Auth-Key) plus a minimal Feeds UI
 
 ---
 
@@ -99,6 +107,8 @@ unchanged.
 ---
 
 ## v0.9.5 — Threat-intel core
+
+**Status:** shipped 2026-12-27 (auto-rollback deferred to v0.10.0).
 
 **Goal:** ingest external threat-intel feeds and distribute the resulting IP
 sets through the existing group/canary rollout mechanism. The panel fetches,

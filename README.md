@@ -77,8 +77,8 @@ lives in [dc3lab-mc](https://github.com/merfik/dc3lab-mc).
 
 ```bash
 # 1. Download and extract
-tar -xzf nftable-missioncontrol-0.9.0.tar.gz
-cd nftable-missioncontrol-0.9.0
+tar -xzf nftable-missioncontrol-0.9.5.tar.gz
+cd nftable-missioncontrol-0.9.5
 
 # 2. Install the control panel (or: --role node for a managed node).
 #    Without ADMIN_PASSWORD a strong random admin password is generated and
@@ -450,9 +450,9 @@ sudo -u www-data curl --unix-socket /run/nftmc/nftmc.sock http://localhost/api/v
 
 ```bash
 # From repo root
-./deploy/make-tarball.sh 0.9.0
+./deploy/make-tarball.sh 0.9.5
 
-# Output: dist/nftable-missioncontrol-0.9.0.tar.gz
+# Output: dist/nftable-missioncontrol-0.9.5.tar.gz
 ```
 
 ## File Structure
