@@ -38,7 +38,7 @@ export const ui = {
     let html = '<div class="table-wrap"><table><thead><tr>';
     headers.forEach(h => html += `<th>${escapeHtml(h)}</th>`);
     html += '</tr></thead><tbody>';
-    rows.forEach(r => html += `<tr>${renderRow(r)}</tr>`);
+    rows.forEach((r, i) => html += `<tr>${renderRow(r, i)}</tr>`);
     html += '</tbody></table></div>';
     return html;
   },
