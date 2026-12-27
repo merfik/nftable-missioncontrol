@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- `docs/CHAOS-SOAK-REPORT.md`: recorded the tier3-dc Scenario 1 run. The fenced
+  auto-failover mechanism works (power-cut primary → verified fence → standby
+  promotion → VIP/API healthy, no split-brain, 0 re-logins), but the measured
+  interruption (~2–3 min) violates the ≤ 10 s RTO SLO; the probe gap metric is
+  buggy and scenarios 2–4 + soak were not run. The v1.0.0 HA gate is therefore
+  recorded as FAIL on RTO and remains open pending an SLO decision.
+
 ## [1.0.0] - 2026-12-27
 
 ### Added
