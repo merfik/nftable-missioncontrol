@@ -6,13 +6,13 @@ manual steps: [docs/MANUAL-INSTALL.md](docs/MANUAL-INSTALL.md).
 ## 0. Before you start
 - [ ] Debian 13 (trixie) minimal install, root (or sudo)
 - [ ] Internet access to the Debian mirrors (the installer uses `apt-get`)
-- [ ] Tarball on the host: `nftable-missioncontrol-0.9.5.tar.gz`
+- [ ] Tarball on the host: `nftable-missioncontrol-0.10.0.tar.gz`
 - [ ] Optional: a DNS name pointing at the host (for HTTPS)
 
 ## 1. Unpack
 ```bash
-tar -xzf nftable-missioncontrol-0.9.5.tar.gz
-cd nftable-missioncontrol-0.9.5
+tar -xzf nftable-missioncontrol-0.10.0.tar.gz
+cd nftable-missioncontrol-0.10.0
 ```
 
 ## 2. Install (pick ONE role per host)

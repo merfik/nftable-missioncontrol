@@ -1,7 +1,7 @@
 # Roadmap to v1.0.0
 
-Status as of **v0.9.5** (2026-12-27). This roadmap tracks the milestones between
-v0.9.5 and the v1.0.0 GA release; every milestone has an explicit validation
+Status as of **v0.10.0** (2026-12-27). This roadmap tracks the milestones between
+v0.10.0 and the v1.0.0 GA release; every milestone has an explicit validation
 gate run against the [dc3lab-mc](https://github.com/merfik/dc3lab-mc) lab
 harness (tier3-dc unless noted). Tracking issues and detailed tasks live in the
 [issue tracker](https://github.com/merfik/nftable-missioncontrol/issues) and
@@ -46,6 +46,13 @@ Shipped in v0.9.5:
   rollout apply through the canary rollout engine, tenant allowlists,
   domain resolver feeds and provider connectors (Spamhaus DROP, abuse.ch
   Auth-Key) plus a minimal Feeds UI
+
+Shipped in v0.10.0:
+
+- Feed operations: rollout auto-rollback on failure budget, Feed Manager UI
+  polish (enable/disable, freshness/error badges, revision deltas), hit-count
+  telemetry design spike + 50k benchmark and the threat-intel operator
+  runbook
 
 ---
 
@@ -142,6 +149,8 @@ allowlist holds; RSS/memory caps asserted on 512 MB–1 GB node VMs.
 ---
 
 ## v0.10.0 — Feed operations and telemetry
+
+**Status:** shipped 2026-12-27.
 
 **Goal:** finish the operational surface around threat intel.
 
