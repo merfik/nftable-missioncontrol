@@ -39,4 +39,20 @@ void audit_row_hash(const char *prev_hash, long long id, int tenant_id,
    success, -1 with err. */
 int audit_backfill(db_pool_t *pool, char *err, size_t errcap);
 
+/*
+ * Export a tenant's hash-chained audit rows as JSONL or CSV and sign the exact
+ * export bytes with the on-host Ed25519 key (/etc/nftmc/audit-signing.key).
+ * *out_text / *out_sig_b64 are malloc'd (caller frees). Returns 0 on success.
+ */
+int audit_export(db_pool_t *pool, int tenant_id, const char *format,
+                 char **out_text, size_t *out_len, char **out_sig_b64,
+                 char *err, size_t errcap);
+
+/*
+ * Verify a detached Ed25519 signature over an audit export file, and (for
+ * JSONL) re-check the hash chain. Returns 0 when valid, -1 with err.
+ */
+int audit_verify_file(const char *export_path, const char *sig_path,
+                      const char *pub_path, char *err, size_t errcap);
+
 #endif

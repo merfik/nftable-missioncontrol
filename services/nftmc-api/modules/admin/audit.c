@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #define _GNU_SOURCE
 #include "admin.h"
+#include "audit.h"
 #include "nftmc_json.h"
 #include <stdlib.h>
 #include <string.h>
@@ -42,8 +43,33 @@ static int handle_audit_list(http_request_t *req, http_response_t *res, void *ud
     return http_response_json(res, 200, result);
 }
 
+static int handle_audit_export(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    const char *format = http_get_query_param(req->query, "format");
+    if (format && *format && strcmp(format, "csv") != 0 && strcmp(format, "jsonl") != 0)
+        return http_response_text(res, 400, "format must be jsonl or csv");
+    int tid = session_tenant_id(req);
+    char *text = NULL, *sig = NULL;
+    size_t len = 0;
+    char err[256] = "";
+    if (audit_export(pool, tid, format && *format ? format : "jsonl",
+                     &text, &len, &sig, err, sizeof(err)) != 0) {
+        free(text); free(sig);
+        return http_response_text(res, 500, err[0] ? err : "audit export failed");
+    }
+    json_value_t *obj = json_object();
+    json_object_set(obj, "format", json_string(format && *format ? format : "jsonl"));
+    json_object_set(obj, "algorithm", json_string("Ed25519"));
+    json_object_set(obj, "export", json_string(text));
+    json_object_set(obj, "signature", json_string(sig));
+    json_object_set(obj, "key", json_string("/etc/nftmc/audit-signing.key"));
+    free(text); free(sig);
+    return http_response_json(res, 200, obj);
+}
+
 int audit_register_routes(http_server_t *srv, db_pool_t *pool) {
     http_server_add_route(srv, "GET", "/api/v1/audit", handle_audit_list, pool);
+    http_server_add_route(srv, "GET", "/api/v1/audit/export", handle_audit_export, pool);
     return 0;
 }
 

@@ -165,6 +165,16 @@ int main(int argc, char *argv[]) {
         return 0;
     }
 
+    if (argc >= 5 && strcmp(argv[1], "--audit-verify") == 0) {
+        char err[256] = "";
+        if (audit_verify_file(argv[2], argv[3], argv[4], err, sizeof(err)) != 0) {
+            fprintf(stderr, "audit verify failed: %s\n", err);
+            return 1;
+        }
+        printf("audit signature OK\n");
+        return 0;
+    }
+
     g_start_time = time(NULL);
     atexit(cleanup_handler);
     signal(SIGTERM, signal_handler);
@@ -209,7 +219,6 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    /* One-shot maintenance utility: chain pre-existing audit rows. */
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--audit-backfill") == 0) {
             char err[256] = "";

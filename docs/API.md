@@ -328,8 +328,29 @@ Since v1.0.0 the audit log is **hash chained**: each row stores `prev_hash`
 and `row_hash` (SHA-256 over the previous hash plus the row's id, actor,
 action, targets, IP, diff and timestamp), so tampering with or reordering rows
 breaks the chain. Rows written before the upgrade are chained by
-`nftmc-api --audit-backfill`. Signed exports build on this chain (see
-`docs/RUNBOOK-THREAT-INTEL.md` / the audit export endpoint).
+`nftmc-api --audit-backfill`.
+
+**GET** `/audit/export?format=jsonl|csv` → a signed, hash-chained export of
+the tenant's audit log:
+
+```json
+{"format":"jsonl","algorithm":"Ed25519",
+ "export":"<the exact signed bytes>","signature":"<base64 detached signature>",
+ "key":"/etc/nftmc/audit-signing.key"}
+```
+
+The signature is an Ed25519 detached signature over the `export` bytes, made
+with the on-host key `/etc/nftmc/audit-signing.key` (generate with
+`deploy/gen-audit-key.sh`; the private key is readable only by the `nftmc`
+service user). Verify offline with the public key:
+
+```bash
+nftmc-api --audit-verify export.jsonl export.sig /etc/nftmc/audit-signing.pub
+```
+
+The on-host signing key protects the audit log against **database tampering**,
+not against full host compromise; rotate it periodically and keep past exports
+plus the public key offline.
 
 ## Metrics (admin only)
 
