@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Rollout auto-rollback (`auto_rollback` on `/rollouts` and
+  `/feeds/{id}/apply`): when the cumulative failure budget is exceeded, the
+  engine automatically re-pushes each applied target's saved pre-rollout
+  state (`rollout_rollback_targets`, shared with the manual rollback
+  endpoint) and finishes as `rolled_back`/`failed` instead of pausing.
+  Migration `deploy/migrate_v13_rollout_auto_rollback.sql`.
+
 ## [0.9.5] - 2026-12-27
 
 ### Added

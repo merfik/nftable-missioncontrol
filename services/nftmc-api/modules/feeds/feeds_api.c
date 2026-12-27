@@ -1138,10 +1138,12 @@ static int handle_feed_apply(http_request_t *req, http_response_t *res, void *ud
         return http_response_text(res, 500, "Cannot version feed template");
     }
 
+    int auto_rollback = json_get_bool(req->json, "auto_rollback", 0) ? 1 : 0;
     int rollout_id = 0;
     char rerr[256] = "";
     int rrc = rollout_create_for_group(pool, tid, template_id, group_id, canary,
-                                       mode, batch_size, max_failures, uid,
+                                       mode, batch_size, max_failures,
+                                       auto_rollback, uid,
                                        &rollout_id, rerr, sizeof(rerr));
     db_pool_release(pool, conn);
     if (rrc != 0) {

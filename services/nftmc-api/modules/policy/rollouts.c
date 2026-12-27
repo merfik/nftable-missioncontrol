@@ -21,6 +21,7 @@ typedef struct {
     int canary_server_id;
     int batch_size;
     int max_failures;
+    int auto_rollback;
     char mode[8];
     char status[24];
 } rollout_info_t;
@@ -48,7 +49,8 @@ static int rollout_load(db_pool_t *pool, int tenant_id, int id, rollout_info_t *
     if (!conn) return -1;
     MYSQL_STMT *stmt = db_prepare(conn,
         "SELECT id,template_id,template_version,group_id,canary_server_id,"
-        "mode,batch_size,max_failures,status FROM rollouts WHERE id=? AND tenant_id=?");
+        "mode,batch_size,max_failures,auto_rollback,status "
+        "FROM rollouts WHERE id=? AND tenant_id=?");
     json_value_t *row = NULL;
     int rc = stmt ? db_stmt_query_single(stmt, &row, 1, &id, 1, &tenant_id) : -1;
     if (stmt) db_stmt_close(stmt);
@@ -61,6 +63,7 @@ static int rollout_load(db_pool_t *pool, int tenant_id, int id, rollout_info_t *
     out->canary_server_id = atoi(json_get_string(row, "canary_server_id", "0"));
     out->batch_size = atoi(json_get_string(row, "batch_size", "1"));
     out->max_failures = atoi(json_get_string(row, "max_failures", "1"));
+    out->auto_rollback = atoi(json_get_string(row, "auto_rollback", "0"));
     snprintf(out->mode, sizeof(out->mode), "%s", json_get_string(row, "mode", "manual"));
     snprintf(out->status, sizeof(out->status), "%s", json_get_string(row, "status", "pending"));
     json_free(row);
@@ -365,7 +368,7 @@ static int handle_rollouts_list(http_request_t *req, http_response_t *res, void 
 int rollout_create_for_group(db_pool_t *pool, int tenant_id, int template_id,
                              int group_id, int canary_server_id,
                              const char *mode, int batch_size, int max_failures,
-                             int user_id, int *rollout_id_out,
+                             int auto_rollback, int user_id, int *rollout_id_out,
                              char *err, size_t errcap) {
     if (err && errcap) err[0] = '\0';
     if (rollout_id_out) *rollout_id_out = 0;
@@ -463,14 +466,15 @@ int rollout_create_for_group(db_pool_t *pool, int tenant_id, int template_id,
     if (db_begin(conn) == 0) {
         MYSQL_STMT *rstmt = db_prepare(conn,
             "INSERT INTO rollouts (tenant_id,template_id,template_version,group_id,"
-            "canary_server_id,mode,batch_size,max_failures,target_hash,created_by) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)");
+            "canary_server_id,mode,batch_size,max_failures,auto_rollback,"
+            "target_hash,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)");
         char *mp = (char *)mode;
         char *hash_p = target_hash;
         int gid = group_id;
         int insert_rc = rstmt ? db_stmt_exec(rstmt, 1, &tenant_id, 1, &template_id,
                                              1, &version, 1, &gid, 1, &canary,
                                              2, &mp, 1, &batch_size, 1, &max_failures,
+                                             1, &auto_rollback,
                                              2, &hash_p, 1, &user_id) : -1;
         if (insert_rc == 0) {
             rollout_id = (int)mysql_stmt_insert_id(rstmt);
@@ -507,6 +511,7 @@ static int handle_rollouts_create(http_request_t *req, http_response_t *res, voi
     const char *mode = json_get_string(req->json, "mode", "manual");
     int batch_size = (int)json_get_number(req->json, "batch_size", 1);
     int max_failures = (int)json_get_number(req->json, "max_failures", 1);
+    int auto_rollback = json_get_bool(req->json, "auto_rollback", 0) ? 1 : 0;
     json_value_t *explicit_ids = json_object_get(req->json, "server_ids");
     if (template_id <= 0) return http_response_text(res, 400, "template_id required");
     if (strcmp(mode, "manual") != 0 && strcmp(mode, "auto") != 0)
@@ -614,8 +619,8 @@ static int handle_rollouts_create(http_request_t *req, http_response_t *res, voi
     if (db_begin(conn) == 0) {
         MYSQL_STMT *rstmt = db_prepare(conn,
             "INSERT INTO rollouts (tenant_id,template_id,template_version,group_id,"
-            "canary_server_id,mode,batch_size,max_failures,target_hash,created_by) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)");
+            "canary_server_id,mode,batch_size,max_failures,auto_rollback,"
+            "target_hash,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)");
         char *mp = (char *)mode;
         char *hash_p = target_hash;
         int insert_rc = -1;
@@ -624,11 +629,13 @@ static int handle_rollouts_create(http_request_t *req, http_response_t *res, voi
                 int gid = group_id;
                 insert_rc = db_stmt_exec(rstmt, 1, &tid, 1, &template_id, 1, &version,
                                          1, &gid, 1, &canary, 2, &mp, 1, &batch_size,
-                                         1, &max_failures, 2, &hash_p, 1, &uid);
+                                         1, &max_failures, 1, &auto_rollback,
+                                         2, &hash_p, 1, &uid);
             } else {
                 insert_rc = db_stmt_exec(rstmt, 1, &tid, 1, &template_id, 1, &version,
                                          0, 1, &canary, 2, &mp, 1, &batch_size,
-                                         1, &max_failures, 2, &hash_p, 1, &uid);
+                                         1, &max_failures, 1, &auto_rollback,
+                                         2, &hash_p, 1, &uid);
             }
         }
         if (insert_rc == 0) {
@@ -662,9 +669,10 @@ static int handle_rollouts_get(http_request_t *req, http_response_t *res, void *
     MYSQL *conn = db_pool_acquire(pool);
     if (!conn) return http_response_text(res, 500, "DB unavailable");
     MYSQL_STMT *stmt = db_prepare(conn,
-        "SELECT r.id,r.status,r.mode,r.batch_size,r.max_failures,r.template_id,"
-        "r.template_version,r.group_id,r.canary_server_id,r.target_hash,"
-        "r.created_at,r.started_at,r.finished_at FROM rollouts r WHERE r.id=? AND r.tenant_id=?");
+        "SELECT r.id,r.status,r.mode,r.batch_size,r.max_failures,r.auto_rollback,"
+        "r.template_id,r.template_version,r.group_id,r.canary_server_id,"
+        "r.target_hash,r.created_at,r.started_at,r.finished_at "
+        "FROM rollouts r WHERE r.id=? AND r.tenant_id=?");
     json_value_t *row = NULL;
     int rc = stmt ? db_stmt_query_single(stmt, &row, 1, &id, 1, &tid) : -1;
     if (stmt) db_stmt_close(stmt);
@@ -816,6 +824,10 @@ static int handle_rollouts_preview(http_request_t *req, http_response_t *res, vo
 
 /* Apply one pending batch. Returns 1 when more targets remain, 0 when done,
    -1 when paused because of failures. */
+static int rollout_rollback_targets(db_pool_t *pool, int tid, const char *actor,
+                                    int rollout_id, int *ok_out, int *fail_out,
+                                    char *err, size_t errcap);
+
 static int rollout_run_batch(db_pool_t *pool, int tid, const char *actor,
                              int rollout_id, rollout_info_t *info,
                              const char *kind, json_value_t *payload) {
@@ -882,7 +894,18 @@ static int rollout_run_batch(db_pool_t *pool, int tid, const char *actor,
     }
 
     if (prior_failures + failures > info->max_failures) {
-        rollout_update_status(pool, rollout_id, "paused", 0);
+        if (info->auto_rollback) {
+            /* Failure budget exceeded: automatically re-push saved state to
+               every applied node before finalising the rollout. */
+            int rb = 0, rf = 0;
+            char rerr[160] = "";
+            if (rollout_rollback_targets(pool, tid, actor, rollout_id,
+                                         &rb, &rf, rerr, sizeof(rerr)) != 0) {
+                rollout_update_status(pool, rollout_id, "paused", 0);
+            }
+        } else {
+            rollout_update_status(pool, rollout_id, "paused", 0);
+        }
         return -1;
     }
     if (pending == 0) {
@@ -1027,6 +1050,76 @@ static int handle_rollouts_abort(http_request_t *req, http_response_t *res, void
     return respond_status(res, id, "aborted");
 }
 
+/*
+ * Re-push each applied/failed target's saved previous_state (replace+apply).
+ * Used by the manual rollback endpoint and by auto-rollback when a rollout
+ * exceeds its failure budget. Sets the final rollout status (rolled_back when
+ * every target rolled back, failed otherwise).
+ */
+static int rollout_rollback_targets(db_pool_t *pool, int tid, const char *actor,
+                                    int rollout_id, int *ok_out, int *fail_out,
+                                    char *err, size_t errcap) {
+    if (err && errcap) err[0] = '\0';
+    int ok = 0, fail = 0;
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) {
+        if (err && errcap) snprintf(err, errcap, "DB unavailable");
+        return -1;
+    }
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT t.id,t.server_id,s.name,t.previous_state FROM rollout_targets t "
+        "LEFT JOIN servers s ON s.id=t.server_id "
+        "WHERE t.rollout_id=? AND t.status IN ('applied','failed') "
+        "AND t.previous_state IS NOT NULL ORDER BY t.id");
+    json_value_t *rows = NULL;
+    int rc = stmt ? db_stmt_query(stmt, &rows, 1, &rollout_id) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0 || !rows || rows->type != JSON_ARRAY) {
+        json_free(rows);
+        if (err && errcap) snprintf(err, errcap, "DB query failed");
+        return -1;
+    }
+    for (size_t i = 0; i < rows->data.array.count; i++) {
+        json_value_t *row = rows->data.array.items[i];
+        int target_id = atoi(json_get_string(row, "id", "0"));
+        int server_id = atoi(json_get_string(row, "server_id", "0"));
+        const char *name = json_get_string(row, "name", "unknown");
+        const char *prev = json_get_string(row, "previous_state", "");
+        char terr[160] = "";
+        if (!*prev || server_id <= 0) {
+            target_update(pool, target_id, "rollback_failed", "missing previous state", NULL);
+            fail++;
+            continue;
+        }
+        char *perr = NULL;
+        json_value_t *doc = json_parse(prev, strlen(prev), &perr);
+        free(perr);
+        if (!doc) {
+            target_update(pool, target_id, "rollback_failed", "invalid previous state", NULL);
+            fail++;
+            continue;
+        }
+        json_object_set(doc, "replace", json_bool(1));
+        json_object_set(doc, "apply", json_bool(1));
+        if (rollout_push_document(pool, tid, actor, server_id, name,
+                                  "firewall_baseline", doc, terr, sizeof(terr)) == 0) {
+            target_update(pool, target_id, "rolled_back", NULL, NULL);
+            update_config_baseline(pool, tid, server_id);
+            ok++;
+        } else {
+            target_update(pool, target_id, "rollback_failed", terr, NULL);
+            fail++;
+        }
+        json_free(doc);
+    }
+    json_free(rows);
+    if (ok_out) *ok_out = ok;
+    if (fail_out) *fail_out = fail;
+    rollout_finish_guarded(pool, rollout_id, fail == 0 ? "rolled_back" : "failed");
+    return 0;
+}
+
 static int handle_rollouts_rollback(http_request_t *req, http_response_t *res, void *ud) {
     db_pool_t *pool = ud;
     int id;
@@ -1043,56 +1136,14 @@ static int handle_rollouts_rollback(http_request_t *req, http_response_t *res, v
     if (approval_require(req, res, pool, "rollout.rollback", "rollout",
                          req->route_params[0], 0, "") != 0) return 0;
 
-    MYSQL *conn = db_pool_acquire(pool);
-    if (!conn) return http_response_text(res, 500, "DB unavailable");
-    MYSQL_STMT *stmt = db_prepare(conn,
-        "SELECT t.id,t.server_id,s.name,t.previous_state FROM rollout_targets t "
-        "LEFT JOIN servers s ON s.id=t.server_id "
-        "WHERE t.rollout_id=? AND t.status IN ('applied','failed') "
-        "AND t.previous_state IS NOT NULL ORDER BY t.id");
-    json_value_t *rows = NULL;
-    int rc = stmt ? db_stmt_query(stmt, &rows, 1, &id) : -1;
-    if (stmt) db_stmt_close(stmt);
-    db_pool_release(pool, conn);
-    if (rc != 0 || !rows || rows->type != JSON_ARRAY) {
-        json_free(rows);
-        return http_response_text(res, 500, "DB query failed");
-    }
-
     const char *actor = req->session ? json_get_string(req->session, "username", "rollback") : "rollback";
-    for (size_t i = 0; i < rows->data.array.count; i++) {
-        json_value_t *row = rows->data.array.items[i];
-        int target_id = atoi(json_get_string(row, "id", "0"));
-        int server_id = atoi(json_get_string(row, "server_id", "0"));
-        const char *name = json_get_string(row, "name", "unknown");
-        const char *prev = json_get_string(row, "previous_state", "");
-        char err[160] = "";
-        if (!*prev || server_id <= 0) {
-            target_update(pool, target_id, "rollback_failed", "missing previous state", NULL);
-            continue;
-        }
-        char *perr = NULL;
-        json_value_t *doc = json_parse(prev, strlen(prev), &perr);
-        free(perr);
-        if (!doc) {
-            target_update(pool, target_id, "rollback_failed", "invalid previous state", NULL);
-            continue;
-        }
-        json_object_set(doc, "replace", json_bool(1));
-        json_object_set(doc, "apply", json_bool(1));
-        if (rollout_push_document(pool, tid, actor, server_id, name,
-                                  "firewall_baseline", doc,
-                                  err, sizeof(err)) == 0) {
-            target_update(pool, target_id, "rolled_back", NULL, NULL);
-            update_config_baseline(pool, tid, server_id);
-        } else {
-            target_update(pool, target_id, "rollback_failed", err, NULL);
-        }
-        json_free(doc);
+    int ok = 0, fail = 0;
+    char rerr[160] = "";
+    if (rollout_rollback_targets(pool, tid, actor, id, &ok, &fail,
+                                 rerr, sizeof(rerr)) != 0) {
+        return http_response_text(res, 500, rerr[0] ? rerr : "Rollback failed");
     }
-    json_free(rows);
-    rollout_finish_guarded(pool, id, "rolled_back");
-    return respond_status(res, id, "rolled_back");
+    return respond_status(res, id, fail == 0 ? "rolled_back" : "failed");
 }
 
 int policy_register_rollout_routes(http_server_t *srv, db_pool_t *pool) {
