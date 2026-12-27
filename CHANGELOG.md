@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   immutable `threat_feed_revisions` snapshots that keep the last good revision
   on fetch failure, and tenant `threat_feed_allowlists` for never-block
   protection. `install.sh` runs the migration.
+- Feeds tab in the web UI (admin-only): feed list with fetch/apply/revisions/
+  edit/delete actions, add/edit feed modal (kind, source, set type/name,
+  target family/table, trust, refresh/timeout/caps, basic-auth or Auth-Key
+  credentials), revision history with snapshot view and rollback pinning, and
+  never-block allowlist management.
 - Threat-intel provider connectors: Spamhaus DROP (free text/CIDR feed with
   inline `;`/`#` comment stripping) and abuse.ch Feodo/URLhaus via a static
   `Auth-Key` header (`auth_header`/`auth_password`, injection-guarded). The

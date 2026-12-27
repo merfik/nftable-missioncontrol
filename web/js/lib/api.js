@@ -27,6 +27,7 @@ function isLocalPath(path) {
     path.startsWith('/approvals') || path.startsWith('/approval-policies') ||
     path.startsWith('/alerts') || path.startsWith('/alert-channels') ||
     path.startsWith('/alert-rules') || path.startsWith('/replication') ||
+    path.startsWith('/feeds') ||
     /^\/users\/\d+\/bindings/.test(path);
 }
 
@@ -178,6 +179,23 @@ export const api = {
 
   replication: {
     status: () => api.get('/replication/status'),
+  },
+
+  // Threat-intel feeds (panel-local)
+  feeds: {
+    list: () => api.get('/feeds'),
+    create: (data) => api.post('/feeds', data),
+    get: (id) => api.get(`/feeds/${id}`),
+    update: (id, data) => api.put(`/feeds/${id}`, data),
+    delete: (id) => api.delete(`/feeds/${id}`),
+    fetch: (id) => api.post(`/feeds/${id}/fetch`, {}),
+    apply: (id, data) => api.post(`/feeds/${id}/apply`, data),
+    revisions: (id) => api.get(`/feeds/${id}/revisions`),
+    revision: (id, rev) => api.get(`/feeds/${id}/revisions/${rev}`),
+    rollback: (id, rev) => api.post(`/feeds/${id}/rollback`, { revision: rev }),
+    allowlists: () => api.get('/feeds/allowlists'),
+    addAllowlist: (cidr) => api.post('/feeds/allowlists', { cidr }),
+    removeAllowlist: (id) => api.delete(`/feeds/allowlists/${id}`),
   },
   audit: {
     list: (limit = 100) => api.get(`/audit?limit=${limit}`),
