@@ -33,13 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ~120–180 s), with the RPO guarantee carrying the integrity requirement and
   tuning notes for tightening later. Updated the probe harness docs
   (`--max-gap`, new `down_at_end`/`trailing_outage_s` fields) and pass criteria.
-- `docs/CHAOS-SOAK-REPORT.md`: recorded the tier3-dc Scenario 1 run. The fenced
-  auto-failover mechanism works (power-cut primary → verified fence → standby
-  promotion → VIP/API healthy, no split-brain, 0 re-logins). The initially
-  measured interruption (~2–3 min) exceeded the original ≤ 10 s RTO target,
-  which has since been revised to ≤ 300 s (above), and the probe gap metric
-  found during the run has been fixed. Scenarios 2–4 + soak are still pending,
-  so the v1.0.0 HA gate is recorded as PARTIAL and remains open.
+- `docs/CHAOS-SOAK-REPORT.md`: recorded the **full** tier3-dc HA chaos gate —
+  all four scenarios executed against the revised ≤ 300 s RTO plus a scoped
+  control-plane soak. Results: RTO met in every failover window (62 s, 78 s),
+  0 re-logins, 0 split-brain, and promotion always gated on a *verified* fence
+  (refused when fencing could not be verified; the returning primary stays
+  fenced). The scoped soak shows stable RSS/FD (no leak) and accurate audit
+  growth. Gate decision: **PASS (scoped)** — WebSocket terminal reconnect and a
+  full 12-node rollout/feed-sync soak remain as explicit follow-ups.
 
 ## [1.0.0] - 2026-12-27
 
