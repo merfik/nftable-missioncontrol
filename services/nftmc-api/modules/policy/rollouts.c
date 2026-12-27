@@ -357,6 +357,145 @@ static int handle_rollouts_list(http_request_t *req, http_response_t *res, void 
     return http_response_json(res, 200, rows);
 }
 
+/*
+ * Create a pending rollout for a server group from an existing template
+ * version. Shared by the rollout API and the threat-feed apply path so both
+ * use identical target ordering, canary selection, hashing and inserts.
+ */
+int rollout_create_for_group(db_pool_t *pool, int tenant_id, int template_id,
+                             int group_id, int canary_server_id,
+                             const char *mode, int batch_size, int max_failures,
+                             int user_id, int *rollout_id_out,
+                             char *err, size_t errcap) {
+    if (err && errcap) err[0] = '\0';
+    if (rollout_id_out) *rollout_id_out = 0;
+    if (!pool || !rollout_id_out) {
+        if (err && errcap) snprintf(err, errcap, "invalid arguments");
+        return -1;
+    }
+    if (!mode || (strcmp(mode, "manual") != 0 && strcmp(mode, "auto") != 0)) {
+        if (err && errcap) snprintf(err, errcap, "mode must be manual or auto");
+        return -1;
+    }
+    if (batch_size < 1 || batch_size > 50) batch_size = 1;
+    if (max_failures < 0 || max_failures > 50) max_failures = 1;
+
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) {
+        if (err && errcap) snprintf(err, errcap, "DB unavailable");
+        return -1;
+    }
+
+    MYSQL_STMT *tstmt = db_prepare(conn,
+        "SELECT t.current_version,v.checksum FROM policy_templates t "
+        "LEFT JOIN policy_template_versions v ON v.template_id=t.id AND v.version=t.current_version "
+        "WHERE t.id=? AND t.tenant_id=?");
+    json_value_t *trow = NULL;
+    int trc = tstmt ? db_stmt_query_single(tstmt, &trow, 1, &template_id, 1, &tenant_id) : -1;
+    if (tstmt) db_stmt_close(tstmt);
+    if (trc != 0 || !trow || trow->type != JSON_OBJECT) {
+        json_free(trow);
+        db_pool_release(pool, conn);
+        if (err && errcap) snprintf(err, errcap, "Template not found");
+        return -1;
+    }
+    int version = atoi(json_get_string(trow, "current_version", "0"));
+    char checksum[65] = "";
+    snprintf(checksum, sizeof(checksum), "%s", json_get_string(trow, "checksum", ""));
+    json_free(trow);
+    if (version <= 0 || checksum[0] == '\0') {
+        db_pool_release(pool, conn);
+        if (err && errcap) snprintf(err, errcap, "Template has no versions");
+        return -1;
+    }
+
+    MYSQL_STMT *gstmt = db_prepare(conn,
+        "SELECT s.id FROM server_group_members m "
+        "JOIN servers s ON s.id=m.server_id "
+        "JOIN server_groups g ON g.id=m.group_id "
+        "WHERE m.group_id=? AND g.tenant_id=? ORDER BY s.priority,s.id");
+    json_value_t *rows = NULL;
+    int grc = gstmt ? db_stmt_query(gstmt, &rows, 1, &group_id, 1, &tenant_id) : -1;
+    if (gstmt) db_stmt_close(gstmt);
+    if (grc != 0 || !rows || rows->type != JSON_ARRAY) {
+        json_free(rows);
+        db_pool_release(pool, conn);
+        if (err && errcap) snprintf(err, errcap, "Group not found");
+        return -1;
+    }
+    int ids[ROLLOUT_MAX_TARGETS];
+    int count = 0;
+    for (size_t i = 0; i < rows->data.array.count && count < ROLLOUT_MAX_TARGETS; i++) {
+        int sid = atoi(json_get_string(rows->data.array.items[i], "id", "0"));
+        if (sid > 0) ids[count++] = sid;
+    }
+    json_free(rows);
+    if (count == 0) {
+        db_pool_release(pool, conn);
+        if (err && errcap) snprintf(err, errcap, "No target servers");
+        return -1;
+    }
+
+    int canary = canary_server_id;
+    int canary_ok = 0;
+    for (int i = 0; i < count; i++) if (ids[i] == canary) canary_ok = 1;
+    if (!canary_ok) canary = ids[0];
+
+    int sorted[ROLLOUT_MAX_TARGETS];
+    memcpy(sorted, ids, sizeof(int) * (size_t)count);
+    for (int i = 1; i < count; i++) {
+        int v = sorted[i], j = i - 1;
+        while (j >= 0 && sorted[j] > v) { sorted[j + 1] = sorted[j]; j--; }
+        sorted[j + 1] = v;
+    }
+    char hash_input[65 + ROLLOUT_MAX_TARGETS * 12];
+    size_t off = (size_t)snprintf(hash_input, sizeof(hash_input), "%s:", checksum);
+    for (int i = 0; i < count; i++)
+        off += (size_t)snprintf(hash_input + off, sizeof(hash_input) - off, "%d,", sorted[i]);
+    char target_hash[65];
+    if (policy_sha256_hex(hash_input, strlen(hash_input), target_hash, sizeof(target_hash)) != 0) {
+        db_pool_release(pool, conn);
+        if (err && errcap) snprintf(err, errcap, "Cannot hash targets");
+        return -1;
+    }
+
+    int rollout_id = 0, ok = 0;
+    if (db_begin(conn) == 0) {
+        MYSQL_STMT *rstmt = db_prepare(conn,
+            "INSERT INTO rollouts (tenant_id,template_id,template_version,group_id,"
+            "canary_server_id,mode,batch_size,max_failures,target_hash,created_by) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)");
+        char *mp = (char *)mode;
+        char *hash_p = target_hash;
+        int gid = group_id;
+        int insert_rc = rstmt ? db_stmt_exec(rstmt, 1, &tenant_id, 1, &template_id,
+                                             1, &version, 1, &gid, 1, &canary,
+                                             2, &mp, 1, &batch_size, 1, &max_failures,
+                                             2, &hash_p, 1, &user_id) : -1;
+        if (insert_rc == 0) {
+            rollout_id = (int)mysql_stmt_insert_id(rstmt);
+            ok = 1;
+            MYSQL_STMT *tins = db_prepare(conn,
+                "INSERT INTO rollout_targets (rollout_id,server_id,is_canary) VALUES (?,?,?)");
+            for (int i = 0; ok && i < count; i++) {
+                int is_canary = ids[i] == canary ? 1 : 0;
+                if (!tins || db_stmt_exec(tins, 1, &rollout_id, 1, &ids[i], 1, &is_canary) != 0)
+                    ok = 0;
+            }
+            if (tins) db_stmt_close(tins);
+        }
+        if (rstmt) db_stmt_close(rstmt);
+        if (ok) db_commit(conn); else db_rollback(conn);
+    }
+    db_pool_release(pool, conn);
+    if (!ok) {
+        if (err && errcap) snprintf(err, errcap, "Cannot create rollout");
+        return -1;
+    }
+    *rollout_id_out = rollout_id;
+    return 0;
+}
+
 static int handle_rollouts_create(http_request_t *req, http_response_t *res, void *ud) {
     db_pool_t *pool = ud;
     if (!req->json) return http_response_text(res, 400, "Invalid JSON");

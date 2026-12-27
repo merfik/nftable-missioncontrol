@@ -135,6 +135,8 @@ CREATE TABLE IF NOT EXISTS threat_feeds (
   source VARCHAR(1024) NOT NULL DEFAULT '',
   set_type ENUM('ipv4_addr','ipv6_addr') NOT NULL DEFAULT 'ipv4_addr',
   set_name VARCHAR(64) NOT NULL DEFAULT '',
+  target_family VARCHAR(16) NOT NULL DEFAULT 'inet',
+  target_table VARCHAR(64) NOT NULL DEFAULT 'filter',
   trust ENUM('ip','domain') NOT NULL DEFAULT 'ip',
   enabled TINYINT NOT NULL DEFAULT 1,
   refresh_seconds INT NOT NULL DEFAULT 3600,

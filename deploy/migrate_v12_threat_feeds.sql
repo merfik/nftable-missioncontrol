@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS threat_feeds (
   source VARCHAR(1024) NOT NULL DEFAULT '',
   set_type ENUM('ipv4_addr','ipv6_addr') NOT NULL DEFAULT 'ipv4_addr',
   set_name VARCHAR(64) NOT NULL DEFAULT '',
+  target_family VARCHAR(16) NOT NULL DEFAULT 'inet',
+  target_table VARCHAR(64) NOT NULL DEFAULT 'filter',
   trust ENUM('ip','domain') NOT NULL DEFAULT 'ip',
   enabled TINYINT NOT NULL DEFAULT 1,
   refresh_seconds INT NOT NULL DEFAULT 3600,
@@ -50,6 +52,13 @@ CREATE TABLE IF NOT EXISTS threat_feed_revisions (
   FOREIGN KEY (feed_id) REFERENCES threat_feeds(id) ON DELETE CASCADE,
   FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
+
+-- Added after the initial v12 draft: rollout target table for feed documents.
+-- IF NOT EXISTS keeps the migration idempotent on databases that already ran
+-- the earlier CREATE TABLE.
+ALTER TABLE threat_feeds
+  ADD COLUMN IF NOT EXISTS target_family VARCHAR(16) NOT NULL DEFAULT 'inet' AFTER set_name,
+  ADD COLUMN IF NOT EXISTS target_table VARCHAR(64) NOT NULL DEFAULT 'filter' AFTER target_family;
 
 -- Tenant-configurable never-block allowlist. Built-in management/OOB/loopback
 -- ranges are compiled in; entries here add tenant-specific protection.

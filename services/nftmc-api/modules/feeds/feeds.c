@@ -346,3 +346,107 @@ int feed_parse_elements(const char *set_type, const char *text, size_t len,
     else json_free(out);
     return 0;
 }
+
+static int valid_table_name(const char *name) {
+    size_t n = strlen(name);
+    if (n == 0 || n > 63) return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (!(isalnum(c) || c == '_' || c == '.' || c == '-')) return 0;
+    }
+    return 1;
+}
+
+static int valid_family_name(const char *family) {
+    static const char *const families[] = {
+        "ip", "ip6", "inet", "arp", "bridge", "netdev", NULL
+    };
+    for (int i = 0; families[i]; i++) {
+        if (strcmp(family, families[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+int feed_target_valid(const char *family, const char *table_name) {
+    return family && valid_family_name(family) &&
+           table_name && valid_table_name(table_name);
+}
+
+int feed_build_document(const json_value_t *elements, const char *family,
+                        const char *table_name, const char *set_name,
+                        const char *set_type, json_value_t **out,
+                        char *err, size_t errcap) {
+    if (err && errcap) err[0] = '\0';
+    if (out) *out = NULL;
+    if (!family || !valid_family_name(family)) {
+        feed_set_err(err, errcap, "invalid table family");
+        return -1;
+    }
+    if (!table_name || !valid_table_name(table_name)) {
+        feed_set_err(err, errcap, "invalid table name");
+        return -1;
+    }
+    if (!set_name || !nft_set_name_is_valid(set_name)) {
+        feed_set_err(err, errcap, "invalid set name");
+        return -1;
+    }
+    if (!feed_type_is_ip(set_type)) {
+        feed_set_err(err, errcap, "feed set_type must be ipv4_addr or ipv6_addr");
+        return -1;
+    }
+    if (!elements || elements->type != JSON_ARRAY) {
+        feed_set_err(err, errcap, "feed elements must be an array");
+        return -1;
+    }
+
+    json_value_t *doc = json_object();
+    json_value_t *tables = json_array();
+    json_value_t *table = json_object();
+    json_value_t *sets = json_array();
+    json_value_t *set = json_object();
+    if (!doc || !tables || !table || !sets || !set) {
+        json_free(doc); json_free(tables); json_free(table);
+        json_free(sets); json_free(set);
+        feed_set_err(err, errcap, "out of memory");
+        return -1;
+    }
+    json_object_set(doc, "version", json_number(2));
+    json_object_set(doc, "replace", json_bool(0));
+    json_object_set(doc, "apply", json_bool(1));
+    json_object_set(doc, "tables", tables);
+
+    json_object_set(table, "family", json_string(family));
+    json_object_set(table, "name", json_string(table_name));
+    json_object_set(table, "sets", sets);
+
+    json_object_set(set, "name", json_string(set_name));
+    json_object_set(set, "type", json_string(set_type));
+    /* Feed elements may be CIDRs, so the generated set always carries the
+       interval flag (single addresses are valid interval elements too). */
+    json_object_set(set, "flags", json_string("interval"));
+    json_object_set(set, "timeout", json_null());
+    json_value_t *elems = json_clone(elements);
+    if (!elems || json_object_set(set, "elements", elems) != 0) {
+        json_free(elems);
+        json_free(doc); json_free(tables); json_free(table);
+        json_free(sets); json_free(set);
+        feed_set_err(err, errcap, "out of memory");
+        return -1;
+    }
+    if (json_array_push(sets, set) != 0) {
+        json_free(doc); json_free(tables); json_free(table); json_free(sets);
+        feed_set_err(err, errcap, "out of memory");
+        return -1;
+    }
+    /* set ownership moved into the document. */
+    set = NULL;
+    if (json_array_push(tables, table) != 0) {
+        json_free(doc); json_free(tables); json_free(table);
+        feed_set_err(err, errcap, "out of memory");
+        return -1;
+    }
+    table = NULL;
+    if (out) *out = doc;
+    else json_free(doc);
+    return 0;
+}

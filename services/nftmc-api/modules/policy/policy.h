@@ -47,6 +47,16 @@ int policy_template_validate(const char *kind, json_value_t *payload,
 /* Lowercase hex SHA-256. cap must be at least 65. */
 int policy_sha256_hex(const char *data, size_t len, char *out, size_t cap);
 
+/*
+ * Create a pending canary rollout for a server group from an existing template
+ * version (shared by the rollout API and the threat-feed apply path).
+ */
+int rollout_create_for_group(db_pool_t *pool, int tenant_id, int template_id,
+                             int group_id, int canary_server_id,
+                             const char *mode, int batch_size, int max_failures,
+                             int user_id, int *rollout_id_out,
+                             char *err, size_t errcap);
+
 /* Group/tag/template names: 1-63 chars, letters, digits, space, . _ - */
 int policy_name_valid(const char *name);
 

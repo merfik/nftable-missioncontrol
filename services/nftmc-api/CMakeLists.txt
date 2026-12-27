@@ -52,8 +52,9 @@ target_include_directories(nftmc_feeds PUBLIC
 )
 target_include_directories(nftmc_feeds PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/modules/approval
+    ${CMAKE_CURRENT_SOURCE_DIR}/modules/policy
 )
-target_link_libraries(nftmc_feeds PUBLIC nftmc_firewall nftmc_shared)
+target_link_libraries(nftmc_feeds PUBLIC nftmc_firewall nftmc_policy nftmc_shared)
 
 add_library(nftmc_network STATIC
     modules/network/api.c
