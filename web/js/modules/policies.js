@@ -28,11 +28,19 @@ const esc = (v) => ui.escapeHtml(v);
 
 function diffText(d) {
   if (!d) return '-';
-  return [
+  const parts = [
     `tables +${d.tables_added}/-${d.tables_removed}`,
     `chains +${d.chains_added}/-${d.chains_removed}`,
     `rules +${d.rules_added}/-${d.rules_removed}/~${d.rules_changed}`,
-  ].join(', ');
+  ];
+  const sets = (d.sets_added || 0) + (d.sets_removed || 0) + (d.sets_changed || 0);
+  const elems = (d.set_elements_added || 0) + (d.set_elements_removed || 0) +
+    (d.set_elements_changed || 0);
+  if (sets || elems) {
+    parts.push(`sets +${d.sets_added || 0}/-${d.sets_removed || 0}/~${d.sets_changed || 0}`);
+    parts.push(`set elements +${d.set_elements_added || 0}/-${d.set_elements_removed || 0}/~${d.set_elements_changed || 0}`);
+  }
+  return parts.join(', ');
 }
 
 function parseJsonField(value, label) {
@@ -431,7 +439,7 @@ export class PoliciesModule {
        <div class="form-group"><label>Description</label>
          <input id="tpl-desc" maxlength="255"></div>
        <div class="form-group"><label>Firewall document (JSON)</label>
-         <textarea id="tpl-payload" rows="12" class="code" placeholder='{"version":1,"tables":[],"replace":true,"apply":true}'></textarea>
+         <textarea id="tpl-payload" rows="12" class="code" placeholder='{"version":2,"tables":[],"replace":true,"apply":true}'></textarea>
          <button class="btn btn-ghost-sm" id="tpl-load-node" style="margin-top:6px">Load from selected node</button></div>`,
       '<button class="btn btn-primary" id="tpl-save">Create</button>',
     ));

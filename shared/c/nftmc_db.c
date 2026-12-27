@@ -9,6 +9,9 @@
 #include <pthread.h>
 #include <fcntl.h>
 
+/* Upper bound for a single fetched text/JSON column (set snapshots). */
+#define DB_MAX_COLUMN_BYTES (64UL * 1024UL * 1024UL)
+
 struct db_pool {
     MYSQL **conns;
     int *in_use;
@@ -320,32 +323,71 @@ static int db_stmt_query_va(MYSQL_STMT *stmt, json_value_t **result, va_list arg
 
     json_value_t *arr = json_array();
     int fetch;
-    while ((fetch = mysql_stmt_fetch(stmt)) == 0) {
+    int failed = 0;
+    while ((fetch = mysql_stmt_fetch(stmt)) == 0 ||
+           fetch == MYSQL_DATA_TRUNCATED) {
         json_value_t *obj = json_object();
         for (unsigned int i = 0; i < field_count; i++) {
             const char *name = fields[i].name ? fields[i].name : "col";
             if (is_null[i] || !buffers[i]) {
                 json_object_set(obj, name, json_null());
-            } else {
-                size_t len = lengths[i] < 65535 ? (size_t)lengths[i] : 65535;
-                char saved = buffers[i][len];
+                continue;
+            }
+            /*
+             * Columns up to 64 KiB use the fixed bind buffers. Larger values
+             * (template payloads, rollout snapshots, set revisions) are
+             * fetched on demand with mysql_stmt_fetch_column() so sets with
+             * many elements round-trip instead of failing as truncated.
+             */
+            unsigned long total = lengths[i];
+            if (total < 65536) {
+                size_t len = (size_t)total;
                 buffers[i][len] = '\0';
                 json_object_set(obj, name, json_string(buffers[i]));
-                buffers[i][len] = saved;
+                continue;
             }
+            if (total > DB_MAX_COLUMN_BYTES) {
+                fprintf(stderr,
+                        "DB fetch failed: column '%s' exceeds %lu byte limit\n",
+                        name, (unsigned long)DB_MAX_COLUMN_BYTES);
+                failed = 1;
+                break;
+            }
+            char *full = malloc((size_t)total + 1);
+            if (!full) { failed = 1; break; }
+            MYSQL_BIND col;
+            memset(&col, 0, sizeof(col));
+            unsigned long copied = 0;
+            my_bool col_null = 0;
+            col.buffer_type = MYSQL_TYPE_STRING;
+            col.buffer = full;
+            col.buffer_length = total + 1;
+            col.length = &copied;
+            col.is_null = &col_null;
+            if (mysql_stmt_fetch_column(stmt, &col, i, 0) != 0) {
+                fprintf(stderr, "DB fetch failed: %s\n", mysql_stmt_error(stmt));
+                free(full);
+                failed = 1;
+                break;
+            }
+            full[total] = '\0';
+            json_object_set(obj, name, json_string(full));
+            free(full);
+        }
+        if (failed) {
+            json_free(obj);
+            break;
         }
         json_array_push(arr, obj);
     }
-    /* Truncated values or fetch errors must fail loudly: callers (e.g. the
-       nft ruleset generator) would otherwise deploy a partial config.
-       MYSQL_NO_DATA (100) is the normal end-of-results return, not an
-       error: testing `fetch != 0` here discarded every completed result
-       set and made all prepared SELECTs fail (login included). Only a
-       negative return (API error) or MYSQL_DATA_TRUNCATED is fatal. */
-    if (fetch < 0 || fetch == MYSQL_DATA_TRUNCATED) {
-        const char *why = (fetch == MYSQL_DATA_TRUNCATED)
-            ? "result value truncated (column exceeds 64 KiB buffer)"
-            : mysql_stmt_error(stmt);
+    /* Fetch errors must fail loudly: callers (e.g. the nft ruleset generator)
+       would otherwise deploy a partial config. MYSQL_NO_DATA (100) is the
+       normal end-of-results return, not an error: testing `fetch != 0` here
+       discarded every completed result set and made all prepared SELECTs
+       fail (login included). */
+    if (failed || fetch != MYSQL_NO_DATA) {
+        const char *why = failed ? "unable to fetch complete column value"
+                                 : mysql_stmt_error(stmt);
         fprintf(stderr, "DB fetch failed: %s\n", why);
         json_free(arr);
         mysql_stmt_free_result(stmt);

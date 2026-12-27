@@ -20,10 +20,17 @@ typedef struct {
     int rules_added;
     int rules_removed;
     int rules_changed;
+    int sets_added;
+    int sets_removed;
+    int sets_changed;
+    int set_elements_added;
+    int set_elements_removed;
+    int set_elements_changed;
 } policy_diff_t;
 
 /*
- * Diff two firewall export documents ({"version":1,"tables":[...]}).
+ * Diff two firewall export documents ({"version":1|2,"tables":[...]},
+ * including named set definitions and elements).
  * Returns 0 and fills out on success, -1 for malformed input.
  */
 int policy_diff_documents(json_value_t *current, json_value_t *desired,

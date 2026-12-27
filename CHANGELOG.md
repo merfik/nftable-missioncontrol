@@ -38,6 +38,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   previous one) atomically, reverting both database and live ruleset if
   validation/apply fails. Export/import documents now include named sets and
   elements, importing sets as immutable `nft_set_revisions` snapshots.
+- Named sets in policy and rollout workflows: export documents are now
+  version 2 while version 1 imports remain accepted; policy diffs and rollout
+  previews count added/removed/changed sets and set elements after canonical
+  normalization; rollout apply/rollback and `/firewall/backup`/`/restore`
+  carry set definitions and elements end to end.
+
+### Fixed
+- Prepared-statement result fetching no longer truncates/fails on values over
+  64 KiB: oversized columns (template payloads, rollout pre-change snapshots)
+  are fetched with `mysql_stmt_fetch_column`, so policies and rollouts with
+  large named sets load instead of returning "DB query failed".
 
 ## [0.8.1] - 2026-12-26
 

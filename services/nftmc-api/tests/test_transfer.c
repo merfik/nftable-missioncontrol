@@ -46,7 +46,13 @@ int main(void) {
     /* document level */
     expect_invalid("[]");
     expect_invalid("{\"tables\":[]}");
-    expect_invalid("{\"version\":2,\"tables\":[]}");
+    expect_valid("{\"version\":2,\"tables\":[]}");
+    expect_valid("{\"version\":2,\"tables\":[{\"family\":\"inet\",\"name\":\"filter\","
+                 "\"sets\":[{\"name\":\"blocked4\",\"type\":\"ipv4_addr\","
+                 "\"flags\":\"interval\",\"timeout\":null,"
+                 "\"elements\":[{\"value\":\"10.0.0.0/24\",\"timeout\":null}]}]}]}");
+    expect_invalid("{\"version\":3,\"tables\":[]}");
+    expect_invalid("{\"version\":0,\"tables\":[]}");
     expect_invalid("{\"version\":1,\"tables\":{}}");
     expect_invalid("{\"version\":1,\"tables\":[1]}");
 
