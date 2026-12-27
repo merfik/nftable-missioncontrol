@@ -196,8 +196,30 @@ static int feed_fetch_url(const feed_fetch_opts_t *opts,
     char extra[2048];
     extra[0] = '\0';
     size_t off = 0;
-    if ((opts->auth_username && opts->auth_username[0]) ||
-        (opts->auth_password && opts->auth_password[0])) {
+    if (opts->auth_header && opts->auth_header[0] &&
+        opts->auth_password && opts->auth_password[0]) {
+        /* Provider connectors (e.g. abuse.ch) authenticate with a static
+           header; only "Auth-Key" is accepted and the value must not carry
+           CR/LF (injection guard). */
+        if (strcasecmp(opts->auth_header, "Auth-Key") != 0) {
+            feed_err(err, errcap, "unsupported feed auth header");
+            return -1;
+        }
+        for (const char *v = opts->auth_password; *v; v++) {
+            if (*v == '\r' || *v == '\n' || (unsigned char)*v < 0x20) {
+                feed_err(err, errcap, "invalid feed auth header value");
+                return -1;
+            }
+        }
+        int n = snprintf(extra + off, sizeof(extra) - off,
+                         "Auth-Key: %s\r\n", opts->auth_password);
+        if (n < 0 || (size_t)n >= sizeof(extra) - off) {
+            feed_err(err, errcap, "feed headers too large");
+            return -1;
+        }
+        off += (size_t)n;
+    } else if ((opts->auth_username && opts->auth_username[0]) ||
+               (opts->auth_password && opts->auth_password[0])) {
         char auth[1200];
         if (feed_basic_auth_header(opts->auth_username, opts->auth_password,
                                    auth, sizeof(auth)) != 0) {

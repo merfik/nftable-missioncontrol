@@ -144,6 +144,7 @@ CREATE TABLE IF NOT EXISTS threat_feeds (
   max_elements INT NOT NULL DEFAULT 65536,
   auth_username VARCHAR(128) NOT NULL DEFAULT '',
   auth_password VARCHAR(255) NOT NULL DEFAULT '',
+  auth_header VARCHAR(32) NOT NULL DEFAULT '',
   etag VARCHAR(255) NOT NULL DEFAULT '',
   last_modified VARCHAR(255) NOT NULL DEFAULT '',
   last_fetch_at TIMESTAMP NULL,

@@ -253,7 +253,25 @@ whitespace-separated domains, resolve them at fetch time and keep only public
 addresses of the feed's `set_type` family; they are labelled `trust:"domain"`
 (lower-trust than direct IP feeds because shared/CDN hosts can over-block).
 Re-resolution frequency is the feed's `refresh_seconds`; DNS TTLs are not
-imported as per-element timeouts. `set_type` is `ipv4_addr` or `ipv6_addr`;
+imported as per-element timeouts.
+
+### Provider connectors
+
+Feeds are plain `url` feeds; two presets cover the current providers:
+
+- **Spamhaus DROP** (free for any use; eDROP was merged into DROP in April
+  2024): `{"kind":"url","source":"https://www.spamhaus.org/drop/drop.txt",
+  "set_type":"ipv4_addr"}`. The list is `CIDR ; description` text; inline
+  `;`/`#` comments are stripped by the parser.
+- **abuse.ch Feodo Tracker / URLhaus**: authentication has been mandatory
+  since 30 June 2025 via a personal `Auth-Key` from <https://auth.abuse.ch>.
+  Configure `{"auth_header":"Auth-Key","auth_password":"<key>"}`; only the
+  `Auth-Key` header name is accepted and the value is validated for CR/LF
+  injection. Example: `https://feodotracker.abuse.ch/downloads/ipblocklist.txt`.
+
+The HTTP client supports chunked transfer encoding and bounded response
+bodies, and conditional GET (`ETag` / `If-Modified-Since`) avoids re-downloading
+unchanged lists. `set_type` is `ipv4_addr` or `ipv6_addr`;
 `trust` is `ip` or `domain` (domain-resolved feeds are labelled lower-trust).
 `refresh_seconds` 60..86400, `timeout_seconds` 1..300, `max_elements`
 1..65536. `auth_username`/`auth_password` support basic-auth feeds; the
