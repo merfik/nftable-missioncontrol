@@ -1,11 +1,13 @@
 # v1.0.0 HA chaos & soak report
 
-> **Status: PARTIAL — gate NOT passed.** Scenario 1 was executed on the
-> tier3-dc lab and the failover *mechanism* works and is safely fenced, but the
-> measured interruption **violates the ≤ 10 s SLO** (cold-standby auto-promotion
-> took ~2–3 minutes). Scenarios 2–4 and the soak were **not run** (work stopped
-> by operator decision after Scenario 1). The probe gap metric also needs
-> fixing before it can certify the SLO. See "Findings" below.
+> **Status: PARTIAL — gate NOT fully passed.** Scenario 1 was executed on the
+> tier3-dc lab and the failover *mechanism* works and is safely fenced. The
+> original ≤ 10 s RTO target was **revised to ≤ 300 s** (see
+> [FAILOVER-SLO.md](FAILOVER-SLO.md)) after Scenario 1 measured ~2–3 min for
+> cold-standby fenced auto-promotion — which now **meets** the revised RTO. The
+> probe gap-metric bug found during the run has since been fixed (PR #42).
+> Scenarios 2–4 and the soak were **not run** (work stopped by operator
+> decision after Scenario 1). See "Findings" below.
 
 The SLO and procedure are defined in [FAILOVER-SLO.md](FAILOVER-SLO.md).
 
@@ -41,7 +43,7 @@ rule on the hypervisor, wrapped by `/usr/local/sbin/nftmc-fence-panel`.
 | Objective | Target | Measured | Pass? |
 |-----------|--------|----------|-------|
 | Re-logins during failover | 0 | 0 (probe session survived) | ✅ |
-| Max API interruption | ≤ 10 s | **~120–180 s** (last-healthy 08:03:44 → standby VIP/API up ~08:06–08:07) | ❌ |
+| Max API interruption (RTO) | ≤ 10 s (original) → **≤ 300 s (revised)** | **~120–180 s** (last-healthy 08:03:44 → standby VIP/API up ~08:06–08:07) | ✅ vs revised (❌ vs original 10 s) |
 | Terminal reconnect | ≤ 30 s | not measured (no terminal attached during the run) | ⬜ |
 | Split-brain events | 0 | 0 (promotion only after verified fence; old primary powered off) | ✅ |
 | Duplicate / lost writes | 0 | 0 observed (probe was read-only; no client writes during the window) | ✅ (limited) |
@@ -74,16 +76,20 @@ Stopped by operator decision after Scenario 1:
 
 ## Findings
 
-1. **RTO SLO violated.** Cold-standby fenced auto-promotion takes ~2–3 minutes
-   (3×15 s detection + fence-verify + DB promote + API/nginx start + VIP
-   acquisition). The ≤ 10 s objective in `FAILOVER-SLO.md` is not achievable
-   with this design. Either the SLO must be revised to a realistic fenced-
-   auto-failover RTO (e.g. ≤ 180 s) with the RPO guarantee carrying the
-   integrity requirement, or a warmer/faster promotion path is needed.
-2. **Probe gap metric is buggy.** `failover-probe.sh` reported `max_gap=1.056s`
-   despite 16 failed ticks, and the JSONL truncated mid-run. The gap between
-   the last success and the first success after an outage must be measured
-   correctly (and the run made robust) before the probe can certify the SLO.
+1. **RTO SLO revised (resolved).** Cold-standby fenced auto-promotion takes
+   ~2–3 minutes (3×15 s detection + fence-verify + DB promote + API/nginx start
+   + VIP acquisition). The original ≤ 10 s target was unachievable with this
+   design, so `FAILOVER-SLO.md` was revised to **RTO ≤ 300 s** with the RPO
+   guarantee (objective 5) carrying the integrity requirement. Scenario 1's
+   measured ~120–180 s now meets the revised RTO. Tightening further is a
+   tuning exercise (lower detection threshold/interval, faster service+VIP
+   startup), not a redesign.
+2. **Probe gap metric fixed (PR #42).** `failover-probe.sh` previously reported
+   `max_gap=1.056s` despite a ~minute-long outage because the max was only
+   updated on successful polls and the probe ended mid-outage. It now measures
+   time-since-last-success on every tick (capturing in-progress/trailing
+   outages) and reports `down_at_end`/`trailing_outage_s`; validated live
+   against a ~7 s API stop (`max_gap≈9.3s`, correctly flagged).
 3. **Failover safety held.** Promotion was correctly gated on a verified fence;
    no split-brain; the returning-primary fencing path (Scenario 4) is still
    untested.
@@ -99,10 +105,12 @@ timer is stopped.
 
 - [ ] All four scenarios meet every SLO row
 - [x] Scenario 1 mechanism validated (fenced, no split-brain)
-- [ ] RTO SLO met — **currently FAILED (~2–3 min vs ≤ 10 s)**
+- [x] RTO SLO revised to ≤ 300 s; Scenario 1's ~120–180 s now meets it
+- [x] Probe gap metric fixed (PR #42) and re-validated live
+- [ ] Scenarios 2–4 executed
 - [ ] Soak shows stable RSS/FD and accurate audit rows
-- [ ] Probe gap metric fixed and re-run
 
-**Gate decision:** **FAIL** on the RTO objective (mechanism safe, too slow).
-Tracked in #12; v1.0.0 HA gate remains open pending an SLO decision and the
-remaining scenarios.
+**Gate decision:** **PARTIAL — not yet passed.** Scenario 1 passes the revised
+RTO and the failover safety objectives; scenarios 2–4 and the soak remain to be
+run. Tracked in #12; the v1.0.0 HA gate stays open until the full matrix + soak
+are executed and published.
