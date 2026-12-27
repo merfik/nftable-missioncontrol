@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Version-gated migration runner: `deploy/schema_migrations` records applied
+  migrations so `install.sh` upgrades deterministically and is re-runnable;
+  existing databases get an automatic compressed pre-upgrade backup in
+  `/var/lib/nftmc/backups/` (5 kept). `deploy/test-migrations.sh` exercises
+  the runner (fresh apply, no-op re-run, partial re-apply); `docs/UPGRADE.md`
+  documents the upgrade/rollback path.
 - Signed audit-log exports: `GET /api/v1/audit/export?format=jsonl|csv`
   returns the tenant's hash-chained audit rows plus a detached Ed25519
   signature over the exact export bytes (`/etc/nftmc/audit-signing.key`,

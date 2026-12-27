@@ -1,0 +1,90 @@
+# Upgrading nftable-missioncontrol
+
+This guide covers in-place upgrades of an existing control panel or node. The
+migration runner is **version-gated**: `deploy/schema_migrations` records which
+migrations have been applied, so re-running `install.sh` is safe and each
+migration runs exactly once.
+
+## Before you upgrade
+
+1. **Read the CHANGELOG** for the target version. Note any new mandatory
+   migrations, config keys or behaviour changes.
+2. **Take your own backup** in addition to the automatic pre-upgrade dump:
+   ```bash
+   sudo mariadb-dump -u root nftmc | gzip > /root/nftmc-manual-$(date -u +%F).sql.gz
+   sudo cp -a /etc/nftmc /root/nftmc-etc-$(date -u +%F)
+   ```
+3. Confirm the target host is **Debian 13** and the service is healthy:
+   ```bash
+   sudo /usr/share/nftmc/deploy/verify.sh   # or deploy/verify.sh from a tree
+   ```
+
+## Upgrading from a tarball / source tree
+
+```bash
+# new code on the host
+git fetch && git checkout v1.0.0        # or unpack the new tarball
+./deploy/install.sh --role main --yes   # or --role node --yes
+```
+
+`install.sh` will:
+
+1. create/refresh the `nftmc` database user and the `schema_migrations` table;
+2. if the database already contains tables, write a compressed **pre-upgrade
+   backup** to `/var/lib/nftmc/backups/pre-upgrade-<UTC>.sql.gz` (keeps the 5
+   most recent);
+3. apply the idempotent base schema;
+4. apply each **pending** migration in order and record it in
+   `schema_migrations`;
+5. rebuild/reinstall the binary (source tree) or reuse the packaged binary
+   (`.deb`), refresh configuration, systemd units and nginx, then restart.
+
+## Upgrading a `.deb` install
+
+```bash
+sudo dpkg -i nftable-missioncontrol_<new>-1_amd64.deb
+sudo /usr/share/nftmc/deploy/install.sh --role main --yes
+```
+
+The package only swaps files; the migration runner above does the schema work.
+
+## After upgrading
+
+```bash
+sudo systemctl status nftmc-api
+sudo /usr/share/nftmc/deploy/verify.sh
+curl -s --unix-socket /run/nftmc/nftmc.sock http://localhost/health
+```
+
+Check the migration log and the applied set:
+
+```bash
+sudo mariadb -u root nftmc -e "SELECT name, applied_at FROM schema_migrations ORDER BY id;"
+```
+
+## Rolling back
+
+- **Binary**: `install.sh` saves the previous binary as
+  `/opt/nftmc/bin/nftmc-api.bak`; restore it and restart if the new build
+  misbehaves.
+- **Database**: migrations are forward-only. To revert data, restore the
+  automatic pre-upgrade dump (or your manual backup):
+  ```bash
+  sudo gunzip < /var/lib/nftmc/backups/pre-upgrade-<STAMP>.sql.gz | sudo mariadb -u root nftmc
+  ```
+  Then restore the old binary/config. There is no automated down-migration;
+  plan schema changes accordingly.
+
+## Automated upgrade test
+
+`deploy/test-migrations.sh` exercises the runner against a throwaway database
+(`nftmc_migtest`): fresh apply records every migration, a re-run is a no-op,
+and deleting one record re-applies exactly that migration.
+
+```bash
+sudo ./deploy/test-migrations.sh
+```
+
+A full cross-version upgrade test (v0.8.x → v1.0.0) belongs on a lab VM:
+install the old release, then run the steps above and confirm `verify.sh`
+passes against the upgraded schema.
