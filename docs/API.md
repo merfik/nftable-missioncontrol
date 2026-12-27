@@ -241,7 +241,7 @@ under `/var/lib/nftmc/`.
 | GET | `/feeds/{id}/revisions` | — |
 | GET | `/feeds/{id}/revisions/{rev}` | — |
 | POST | `/feeds/{id}/rollback` | `{"revision": N}` |
-| POST | `/feeds/{id}/apply` | `{"group_id","canary_server_id"?,"mode"?,"batch_size"?,"max_failures"?}` |
+| POST | `/feeds/{id}/apply` | `{"group_id","canary_server_id"?,"mode"?,"batch_size"?,"max_failures"?,"auto_rollback"?}` |
 | GET | `/feeds/allowlists` | — |
 | POST | `/feeds/allowlists` | `{"cidr"}` |
 | DELETE | `/feeds/allowlists/{id}` | — |
@@ -452,13 +452,21 @@ and checksummed; payloads larger than 64 KiB are fully supported.
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/rollouts` | List with target/applied/failed counts |
-| POST | `/rollouts` | Create for a template and group (`group_id` or `server_ids`, `canary_server_id`, `mode`, `batch_size`, `max_failures`) |
+| POST | `/rollouts` | Create for a template and group (`group_id` or `server_ids`, `canary_server_id`, `mode`, `batch_size`, `max_failures`, `auto_rollback`) |
 | GET | `/rollouts/{id}` | Rollout detail with per-target status |
 | GET | `/rollouts/{id}/preview` | Live per-node diff against the template |
 | POST | `/rollouts/{id}/start` | Apply to the canary |
 | POST | `/rollouts/{id}/advance` | Apply the next batch |
 | POST | `/rollouts/{id}/abort` | Abort; pending targets are skipped |
 | POST | `/rollouts/{id}/rollback` | Restore the saved pre-rollout state |
+
+Rollouts with `auto_rollback: true` automatically re-push every applied
+target's saved pre-rollout state when the cumulative failure budget
+(`max_failures`) is exceeded, finishing as `rolled_back` (or `failed` if a
+rollback itself fails); without it the rollout pauses for manual rollback.
+Note: rolling back to a saved state whose document contains no tables
+restores the node database but does not flush an already-applied live
+ruleset (a pre-existing apply reconciliation limitation).
 
 Rollout states: `pending`, `canary_running`, `canary_ok`, `rolling`, `paused`,
 `failed`, `completed`, `aborted`, `rolled_back`. Target states: `pending`,

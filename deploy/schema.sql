@@ -329,6 +329,7 @@ CREATE TABLE IF NOT EXISTS rollouts (
   mode ENUM('manual','auto') NOT NULL DEFAULT 'manual',
   batch_size INT NOT NULL DEFAULT 1,
   max_failures INT NOT NULL DEFAULT 1,
+  auto_rollback TINYINT NOT NULL DEFAULT 0,
   status ENUM('pending','canary_running','canary_ok','rolling','paused','failed',
               'completed','aborted','rolled_back') NOT NULL DEFAULT 'pending',
   target_hash CHAR(64) NOT NULL DEFAULT '',

@@ -54,7 +54,7 @@ int policy_sha256_hex(const char *data, size_t len, char *out, size_t cap);
 int rollout_create_for_group(db_pool_t *pool, int tenant_id, int template_id,
                              int group_id, int canary_server_id,
                              const char *mode, int batch_size, int max_failures,
-                             int user_id, int *rollout_id_out,
+                             int auto_rollback, int user_id, int *rollout_id_out,
                              char *err, size_t errcap);
 
 /* Group/tag/template names: 1-63 chars, letters, digits, space, . _ - */
