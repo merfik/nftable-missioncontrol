@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "feeds.h"
+#include "feed_fetch.h"
 #include "nftmc_json.h"
 
 static int failures = 0;
@@ -159,6 +160,65 @@ int main(void) {
                  "[{\"value\":\"2001:db8::1\"}]", 1, 0, 0, 0);
 
     json_free(def);
+
+    /* ---- feed fetch helpers ---- */
+    {
+        char auth[256];
+        check(feed_basic_auth_header("user", "pass", auth, sizeof(auth)) == 0 &&
+              strcmp(auth, "Authorization: Basic dXNlcjpwYXNz") == 0,
+              "basic auth header");
+        check(feed_basic_auth_header(NULL, NULL, auth, sizeof(auth)) == -1 ||
+              feed_basic_auth_header("", "", auth, sizeof(auth)) == 0,
+              "basic auth empty tolerated");
+        check(feed_basic_auth_header("user", "pass", auth, 4) == -1,
+              "basic auth small buffer rejected");
+
+        char err[160];
+        check(feed_source_validate("url", "https://feeds.example.com/list.txt",
+                                   err, sizeof(err)) == 0, "https url valid");
+        check(feed_source_validate("url", "http://feeds.example.com/list.txt",
+                                   err, sizeof(err)) == -1, "http url rejected");
+        check(feed_source_validate("url", "https://127.0.0.1/feed",
+                                   err, sizeof(err)) == -1, "loopback URL rejected");
+        check(feed_source_validate("url", "https://10.0.0.1/feed",
+                                   err, sizeof(err)) == -1, "private URL rejected");
+        check(feed_source_validate("url", "https://user:pass@example.com/feed",
+                                   err, sizeof(err)) == -1, "URL userinfo rejected");
+        check(feed_source_validate("file", "/var/lib/nftmc/feeds/x.txt",
+                                   err, sizeof(err)) == 0, "file path valid");
+        check(feed_source_validate("file", "/etc/passwd",
+                                   err, sizeof(err)) == -1, "file outside data dir rejected");
+        check(feed_source_validate("file", "/var/lib/nftmc/../etc/passwd",
+                                   err, sizeof(err)) == -1, "file traversal rejected");
+        check(feed_source_validate("resolver", "example.com",
+                                   err, sizeof(err)) == 0, "resolver domain valid");
+        check(feed_source_validate("resolver", "bad domain!",
+                                   err, sizeof(err)) == -1, "resolver domain rejected");
+        check(feed_source_validate("unknown", "x", err, sizeof(err)) == -1,
+              "unknown kind rejected");
+
+        /* Non-existent file under the data directory fails cleanly. */
+        feed_fetch_opts_t fo;
+        memset(&fo, 0, sizeof(fo));
+        fo.kind = "file";
+        fo.source = "/var/lib/nftmc/definitely-missing-feed-file";
+        feed_fetch_result_t fr;
+        check(feed_fetch(&fo, &fr, err, sizeof(err)) == -1,
+              "missing feed file rejected");
+
+        /* Literal non-public URL fails SSRF guard without any network I/O. */
+        fo.kind = "url";
+        fo.source = "https://127.0.0.1/feed";
+        check(feed_fetch(&fo, &fr, err, sizeof(err)) == -1,
+              "non-public URL fetch rejected");
+
+        /* Resolver kind is not fetched directly. */
+        fo.kind = "resolver";
+        fo.source = "example.com";
+        check(feed_fetch(&fo, &fr, err, sizeof(err)) == -1,
+              "resolver fetch deferred");
+    }
+
     printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

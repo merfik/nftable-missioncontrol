@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   immutable `threat_feed_revisions` snapshots that keep the last good revision
   on fetch failure, and tenant `threat_feed_allowlists` for never-block
   protection. `install.sh` runs the migration.
+- Feed fetchers (`modules/feeds/feed_fetch.c`): HTTPS-only URL fetches with
+  SSRF-safe public-IP resolution and pinning, optional basic auth, conditional
+  GET (`If-None-Match` / `If-Modified-Since`), redirect rejection and byte/
+  time caps; file feeds confined to `/var/lib/nftmc/`. The shared HTTP client
+  gained an optional `max_response_len` cap and ETag/Last-Modified capture.
 - Pure feed parser (`modules/feeds/feeds.c`): canonicalizes IPv4/IPv6 feed
   lines through the named-set element rules, rejects ranges/over-long lines,
   deduplicates, enforces element caps and drops anything overlapping the
