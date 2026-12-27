@@ -40,6 +40,16 @@ target_include_directories(nftmc_firewall PRIVATE
 )
 target_link_libraries(nftmc_firewall PUBLIC nftmc_approval)
 
+add_library(nftmc_feeds STATIC
+    modules/feeds/feeds.c
+)
+target_include_directories(nftmc_feeds PUBLIC
+    ${CMAKE_SOURCE_DIR}/shared/c
+    ${CMAKE_CURRENT_SOURCE_DIR}/modules/feeds
+    ${CMAKE_CURRENT_SOURCE_DIR}/modules/firewall
+)
+target_link_libraries(nftmc_feeds PUBLIC nftmc_firewall)
+
 add_library(nftmc_network STATIC
     modules/network/api.c
 )

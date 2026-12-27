@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Threat-intel feed groundwork (v0.9.5): `deploy/migrate_v12_threat_feeds.sql`
+  and `deploy/schema.sql` add `threat_feeds` (URL/file/resolver sources,
+  auth/conditional-GET metadata, refresh/timeout/cap settings),
+  immutable `threat_feed_revisions` snapshots that keep the last good revision
+  on fetch failure, and tenant `threat_feed_allowlists` for never-block
+  protection. `install.sh` runs the migration.
+- Pure feed parser (`modules/feeds/feeds.c`): canonicalizes IPv4/IPv6 feed
+  lines through the named-set element rules, rejects ranges/over-long lines,
+  deduplicates, enforces element caps and drops anything overlapping the
+  built-in never-block allowlist (loopback, private, link-local, CGNAT,
+  multicast, reserved) or tenant allowlist entries. Unit-tested
+  (`test_feeds`, ASan clean).
+
 ## [0.9.0] - 2026-12-27
 
 ### Added

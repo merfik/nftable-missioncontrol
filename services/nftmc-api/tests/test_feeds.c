@@ -1,0 +1,164 @@
+/* SPDX-License-Identifier: MIT */
+/* Unit tests for the pure threat-intel feed parser. */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "feeds.h"
+#include "nftmc_json.h"
+
+static int failures = 0;
+static int checks = 0;
+
+static void check(int cond, const char *what) {
+    checks++;
+    if (!cond) {
+        printf("FAIL: %s\n", what);
+        failures++;
+    }
+}
+
+static json_value_t *parse(const char *s) {
+    char *err = NULL;
+    json_value_t *v = json_parse(s, strlen(s), &err);
+    free(err);
+    return v;
+}
+
+static char *elements_json(json_value_t *arr) {
+    return arr ? json_stringify(arr, 0) : NULL;
+}
+
+static void expect_parse(const char *type, const char *text, int max_elements,
+                         json_value_t *allowlist, const char *expected,
+                         int exp_accepted, int exp_dups, int exp_allow,
+                         int exp_reject) {
+    json_value_t *out = NULL;
+    feed_parse_stats_t st;
+    char err[160] = "";
+    int rc = feed_parse_elements(type, text, strlen(text), max_elements,
+                                 allowlist, &out, &st, err, sizeof(err));
+    if (expected) {
+        check(rc == 0, "parse succeeds");
+        char *got = elements_json(out);
+        check(got && strcmp(got, expected) == 0, "elements match");
+        free(got);
+        check(st.accepted == exp_accepted && st.duplicates == exp_dups &&
+              st.allowlisted == exp_allow && st.rejected == exp_reject,
+              "stats match");
+    } else {
+        check(rc == -1, "parse rejected");
+        check(err[0] != '\0', "rejection has error message");
+    }
+    json_free(out);
+}
+
+int main(void) {
+    /* ---- allowlist normalization ---- */
+    {
+        char out[64];
+        check(feed_allowlist_normalize("10.0.0.1/8", out, sizeof(out)) == 0 &&
+              strcmp(out, "10.0.0.0/8") == 0, "v4 CIDR normalized");
+        check(feed_allowlist_normalize("192.0.2.5", out, sizeof(out)) == 0 &&
+              strcmp(out, "192.0.2.5/32") == 0, "v4 IP becomes /32");
+        check(feed_allowlist_normalize("2001:db8::1/64", out, sizeof(out)) == 0 &&
+              strcmp(out, "2001:db8::/64") == 0, "v6 CIDR normalized");
+        check(feed_allowlist_normalize("fe80::1/10", out, sizeof(out)) == 0 &&
+              strcmp(out, "fe80::/10") == 0, "v6 link-local normalized");
+        check(feed_allowlist_normalize("10.0.0.0/33", out, sizeof(out)) == -1,
+              "v4 prefix over max rejected");
+        check(feed_allowlist_normalize("::1/129", out, sizeof(out)) == -1,
+              "v6 prefix over max rejected");
+        check(feed_allowlist_normalize("not-an-ip", out, sizeof(out)) == -1,
+              "invalid allowlist rejected");
+        check(feed_allowlist_normalize("", out, sizeof(out)) == -1,
+              "empty allowlist rejected");
+
+        json_value_t *def = feed_default_allowlist();
+        check(def && def->type == JSON_ARRAY && def->data.array.count >= 10,
+              "default allowlist populated");
+        json_free(def);
+    }
+
+    /* ---- basic parsing ---- */
+    json_value_t *def = feed_default_allowlist();
+    expect_parse("ipv4_addr", "192.0.2.1\n198.51.100.0/24\n", 100, def,
+                 "[{\"value\":\"192.0.2.1\"},{\"value\":\"198.51.100.0/24\"}]",
+                 2, 0, 0, 0);
+
+    /* duplicates, comments, blank lines and CRLF */
+    expect_parse("ipv4_addr",
+                 "192.0.2.1\r\n# comment\r\n\r\n192.0.2.1\n  198.51.100.7  \n",
+                 100, def,
+                 "[{\"value\":\"192.0.2.1\"},{\"value\":\"198.51.100.7\"}]",
+                 2, 1, 0, 0);
+
+    /* invalid lines are rejected but do not fail the whole feed */
+    expect_parse("ipv4_addr", "192.0.2.1\nnot-an-ip\n10.0.0.0/999\n", 100, def,
+                 "[{\"value\":\"192.0.2.1\"}]", 1, 0, 0, 2);
+
+    /* address ranges are not feed elements */
+    expect_parse("ipv4_addr", "192.0.2.1-192.0.2.9\n192.0.2.10\n", 100, def,
+                 "[{\"value\":\"192.0.2.10\"}]", 1, 0, 0, 1);
+
+    /* never-block filtering with the default allowlist */
+    expect_parse("ipv4_addr", "10.0.0.1\n172.16.5.5\n192.168.1.1\n192.0.2.99\n",
+                 100, def, "[{\"value\":\"192.0.2.99\"}]", 1, 0, 3, 0);
+    expect_parse("ipv4_addr", "10.1.0.0/16\n192.0.2.0/24\n", 100, def,
+                 "[{\"value\":\"192.0.2.0/24\"}]", 1, 0, 1, 0);
+
+    /* custom allowlist replaces the defaults for this call */
+    {
+        json_value_t *custom = parse("[\"192.0.2.0/24\"]");
+        expect_parse("ipv4_addr", "192.0.2.5\n198.51.100.5\n10.0.0.1\n", 100,
+                     custom, "[{\"value\":\"10.0.0.1\"},{\"value\":\"198.51.100.5\"}]",
+                     2, 0, 1, 0);
+        json_free(custom);
+    }
+
+    /* IPv6 feeds */
+    expect_parse("ipv6_addr", "2001:db8::1\n::1\nfe80::/10\n2001:db8::2\n",
+                 100, def,
+                 "[{\"value\":\"2001:db8::1\"},{\"value\":\"2001:db8::2\"}]",
+                 2, 0, 2, 0);
+
+    /* max_elements enforcement */
+    expect_parse("ipv4_addr", "192.0.2.1\n198.51.100.1\n", 1, def, NULL,
+                 0, 0, 0, 0);
+    expect_parse("ipv4_addr", "192.0.2.1\n198.51.100.1\n", 2, def,
+                 "[{\"value\":\"192.0.2.1\"},{\"value\":\"198.51.100.1\"}]",
+                 2, 0, 0, 0);
+
+    /* invalid set type and bad max */
+    expect_parse("inet_service", "192.0.2.1\n", 100, def, NULL, 0, 0, 0, 0);
+    expect_parse("ipv4_addr", "192.0.2.1\n", 0, def, NULL, 0, 0, 0, 0);
+
+    /* empty feed yields an empty list, not an error */
+    expect_parse("ipv4_addr", "\n# only comments\n\n", 100, def, "[]", 0, 0, 0, 0);
+
+    /* over-long lines are rejected, not truncated */
+    {
+        char big[200];
+        memset(big, '9', sizeof(big) - 1);
+        big[sizeof(big) - 1] = '\0';
+        expect_parse("ipv4_addr", big, 100, def, "[]", 0, 0, 0, 1);
+    }
+
+    /* malformed allowlist input is rejected */
+    {
+        json_value_t *bad = parse("[123]");
+        expect_parse("ipv4_addr", "192.0.2.1\n", 100, bad, NULL, 0, 0, 0, 0);
+        json_free(bad);
+        json_value_t *badcidr = parse("[\"999.0.0.0/8\"]");
+        expect_parse("ipv4_addr", "192.0.2.1\n", 100, badcidr, NULL, 0, 0, 0, 0);
+        json_free(badcidr);
+    }
+
+    /* normalization: uppercase hex IPv6 and mixed-case canonicalization */
+    expect_parse("ipv6_addr", "2001:DB8::0001\n", 100, def,
+                 "[{\"value\":\"2001:db8::1\"}]", 1, 0, 0, 0);
+
+    json_free(def);
+    printf("%d checks, %d failures\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+}
