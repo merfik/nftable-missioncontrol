@@ -6,10 +6,10 @@
 > PR #42) and VIP-activation fix (PR #44). Every scenario met its SLO rows:
 > bounded RTO, zero re-logins, zero split-brain, and promotion gated on a
 > *verified* fence. A scoped control-plane soak (RSS/FD stability + audit
-> growth) is included below. Two items remain for full sign-off and are called
-> out explicitly: WebSocket **terminal reconnect** was not measured (no terminal
-> client attached), and the soak is **scoped** to the control plane rather than a
-> full 12-node rollout/feed-sync cycle.
+> growth) is included below. WebSocket **terminal reconnect** is now measured
+> (13.85 s ≤ 30 s, via `deploy/terminal-probe.py`). One item remains for full
+> sign-off: the soak is **scoped** to the control plane rather than a full
+> 12-node rollout/feed-sync cycle.
 
 The SLO and procedure are defined in [FAILOVER-SLO.md](FAILOVER-SLO.md).
 
@@ -48,7 +48,12 @@ restricted SSH key + a `virsh`-only sudoers rule on the hypervisor, wrapped by
 | Re-logins during failover | 0 | **0** ✅ | 0 ✅ | **0** ✅ | 0 ✅ |
 | Split-brain events | 0 | **0** ✅ | **0** ✅ | **0** ✅ | **0** ✅ |
 | Promotion gate | verified fence only | fenced ✅ | **refused** ✅ | fenced ✅ | re-fenced ✅ |
-| Terminal reconnect | ≤ 30 s | not measured ⬜ | not measured ⬜ | not measured ⬜ | not measured ⬜ |
+| Terminal reconnect | ≤ 30 s | † | † | † | † |
+
+> † Terminal reconnect was measured in a **dedicated** power-cut failover run
+> using `deploy/terminal-probe.py` (see "Terminal reconnect (SLO #3)"), not
+> within each scenario. Result: **13.85 s ≤ 30 s**. The harness is reusable for
+> per-scenario observation.
 
 ## Scenario 1 — promote after verified fence + power-cut
 
@@ -137,6 +142,27 @@ continuous, and the audit chain grew accurately with activity. *Scope note:*
 this soaks the control-plane API only; a full 12-node rollout/feed-sync soak was
 not run (tracked as a follow-up in Sign-off).
 
+## Terminal reconnect (SLO #3)
+
+SLO #3 ("WebSocket terminals reconnect within 30 s") is measured with a dedicated
+power-cut failover run and a new harness, `deploy/terminal-probe.py`. The probe
+authenticates to the interactive-terminal WebSocket (`/api/v1/terminal`) with the
+bearer-token subprotocol (`Sec-WebSocket-Protocol: bearer.<token>` — the same
+mechanism the web UI uses), re-establishes the connection with the frontend's
+exponential backoff (1→2→4→8→15 s), and polls deep-health in parallel to pin the
+moment of service recovery.
+
+- **Method:** hold the terminal WS open against the VIP, then `virsh destroy
+  nftmc-panel` (power-cut). The probe records the WS drop, retries with backoff,
+  and reconnects once the promoted standby has taken the VIP.
+- **Result:** service recovery (VIP deep-health `ok`) → terminal WS reconnect =
+  **13.85 s ≤ 30 s** — **SLO met**. The bearer token survived the failover (0
+  auth retries, consistent with SLO #1's zero re-logins); the ~120 s outage with
+  10 failed attempts stayed within the ≤300 s RTO.
+- **Harness:** `deploy/terminal-probe.py` — no third-party dependencies (raw WS
+  handshake); reusable for per-scenario runs:
+  `sudo ./deploy/terminal-probe.py --url http://10.255.0.90 --user admin --password "$PW" --duration 240`.
+
 ## Findings
 
 1. **VIP silent-skip bug found + fixed (PR #44).** `replication.sh`'s
@@ -185,8 +211,8 @@ healthy with no stale fence hold.
 - [x] Returning primary stays fenced (Scenario 4)
 - [x] Probe gap metric + VIP silent-skip bugs fixed and regression-tested
 - [x] Scoped soak: stable RSS/FD + audit growth (see Soak section)
-- [ ] WebSocket terminal reconnect ≤ 30 s — **not measured** (no terminal client
-      attached during the run); tracked as a follow-up
+- [x] WebSocket terminal reconnect ≤ 30 s — **measured 13.85 s** in a dedicated
+      failover run (`deploy/terminal-probe.py`); harness reusable per scenario
 - [ ] Full 12-node rollout/feed-sync soak — **not run** (soak scoped to the
       control plane); tracked as a follow-up
 
@@ -194,6 +220,6 @@ healthy with no stale fence hold.
 passes on every measured objective — bounded RTO, zero re-logins, zero
 split-brain, and fail-safe fencing (refuse when unverified, keep the returning
 primary fenced). The scoped control-plane soak shows stable RSS/FD and accurate
-audit growth. Two follow-ups remain before an unqualified sign-off: measuring
-WebSocket terminal reconnect, and running the full 12-node rollout/feed-sync
-soak. Tracked in #12.
+audit growth. WebSocket terminal reconnect is measured (13.85 s ≤ 30 s). One
+follow-up remains before an unqualified sign-off: the full 12-node
+rollout/feed-sync soak. Tracked in #12.
