@@ -10,7 +10,9 @@
 #include "feeds.h"
 #include "feed_fetch.h"
 #include "sets.h"
+#include "transfer.h"
 #include "approval.h"
+#include "policy.h"
 #include "nftmc_json.h"
 #include "nftmc_sha256.h"
 #include <ctype.h>
@@ -104,6 +106,8 @@ static json_value_t *format_feed_row(json_value_t *row) {
     json_object_set(obj, "source", json_string(json_get_string(r, "source", "")));
     json_object_set(obj, "set_type", json_string(json_get_string(r, "set_type", "")));
     json_object_set(obj, "set_name", json_string(json_get_string(r, "set_name", "")));
+    json_object_set(obj, "target_family", json_string(json_get_string(r, "target_family", "inet")));
+    json_object_set(obj, "target_table", json_string(json_get_string(r, "target_table", "filter")));
     json_object_set(obj, "trust", json_string(json_get_string(r, "trust", "ip")));
     json_object_set(obj, "enabled", json_bool(json_get_number(r, "enabled", 0) != 0));
     json_object_set(obj, "refresh_seconds", json_number(json_get_number(r, "refresh_seconds", 3600)));
@@ -213,6 +217,8 @@ static int validate_feed_body(json_value_t *body, int is_create,
                               char *source, size_t source_cap,
                               char *set_type, size_t set_type_cap,
                               char *set_name, size_t set_name_cap,
+                              char *family, size_t family_cap,
+                              char *table, size_t table_cap,
                               char *trust, size_t trust_cap,
                               int *enabled,
                               int *refresh, int *timeout, int *max_elements,
@@ -364,6 +370,26 @@ static int validate_feed_body(json_value_t *body, int is_create,
         if (clear_pass) *clear_pass = 0;
     }
 
+    /* target family/table */
+    if (is_create || json_object_get(body, "target_family") ||
+        json_object_get(body, "target_table")) {
+        const char *f = is_create || json_object_get(body, "target_family")
+            ? json_get_string(body, "target_family", "inet")
+            : json_get_string(existing, "target_family", "inet");
+        const char *t = is_create || json_object_get(body, "target_table")
+            ? json_get_string(body, "target_table", "filter")
+            : json_get_string(existing, "target_table", "filter");
+        if (!feed_target_valid(f, t)) {
+            if (err && errcap) snprintf(err, errcap, "invalid target_family/target_table");
+            return -1;
+        }
+        snprintf(family, family_cap, "%s", f);
+        snprintf(table, table_cap, "%s", t);
+    } else {
+        snprintf(family, family_cap, "%s", json_get_string(existing, "target_family", "inet"));
+        snprintf(table, table_cap, "%s", json_get_string(existing, "target_table", "filter"));
+    }
+
     /* Final source validation against the resolved kind. */
     char serr[160];
     if (feed_source_validate(kind, source, serr, sizeof(serr)) != 0) {
@@ -381,12 +407,14 @@ static int handle_feeds_create(http_request_t *req, http_response_t *res, void *
     int uid = get_user_id(req);
 
     char name[65] = "", kind[16] = "", source[1025] = "", set_type[32] = "",
-         set_name[65] = "", trust[16] = "", auth_user[129] = "", auth_pass[256] = "";
+         set_name[65] = "", family[17] = "", table[65] = "", trust[16] = "",
+         auth_user[129] = "", auth_pass[256] = "";
     int enabled = 1, refresh = 3600, timeout = 30, max_elements = 65536;
     char err[256] = "";
     if (validate_feed_body(req->json, 1, NULL, name, sizeof(name), kind, sizeof(kind),
                            source, sizeof(source), set_type, sizeof(set_type),
-                           set_name, sizeof(set_name), trust, sizeof(trust),
+                           set_name, sizeof(set_name), family, sizeof(family),
+                           table, sizeof(table), trust, sizeof(trust),
                            &enabled, &refresh, &timeout, &max_elements,
                            auth_user, sizeof(auth_user), auth_pass, sizeof(auth_pass),
                            NULL, err, sizeof(err)) != 0) {
@@ -397,16 +425,19 @@ static int handle_feeds_create(http_request_t *req, http_response_t *res, void *
     if (!conn) return http_response_text(res, 500, "DB unavailable");
     MYSQL_STMT *ins = db_prepare(conn,
         "INSERT INTO threat_feeds (tenant_id,name,kind,source,set_type,set_name,"
-        "trust,enabled,refresh_seconds,timeout_seconds,max_elements,"
-        "auth_username,auth_password,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+        "target_family,target_table,trust,enabled,refresh_seconds,timeout_seconds,"
+        "max_elements,auth_username,auth_password,created_by) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     int rc = -1, dup = 0;
     long long new_id = 0;
     if (ins) {
         char *p_name = name, *p_kind = kind, *p_source = source;
-        char *p_set_type = set_type, *p_set_name = set_name, *p_trust = trust;
+        char *p_set_type = set_type, *p_set_name = set_name;
+        char *p_family = family, *p_table = table, *p_trust = trust;
         char *p_auth_user = auth_user, *p_auth_pass = auth_pass;
         rc = db_stmt_exec(ins, 1, &tid, 2, &p_name, 2, &p_kind, 2, &p_source,
-                          2, &p_set_type, 2, &p_set_name, 2, &p_trust, 1, &enabled,
+                          2, &p_set_type, 2, &p_set_name, 2, &p_family, 2, &p_table,
+                          2, &p_trust, 1, &enabled,
                           1, &refresh, 1, &timeout, 1, &max_elements,
                           2, &p_auth_user, 2, &p_auth_pass, 1, &uid);
         if (rc == 0) new_id = (long long)mysql_stmt_insert_id(ins);
@@ -466,13 +497,15 @@ static int handle_feeds_update(http_request_t *req, http_response_t *res, void *
     }
 
     char name[65] = "", kind[16] = "", source[1025] = "", set_type[32] = "",
-         set_name[65] = "", trust[16] = "", auth_user[129] = "", auth_pass[256] = "";
+         set_name[65] = "", family[17] = "", table[65] = "", trust[16] = "",
+         auth_user[129] = "", auth_pass[256] = "";
     int enabled = 1, refresh = 3600, timeout = 30, max_elements = 65536;
     int clear_pass = 0;
     char err[256] = "";
     if (validate_feed_body(req->json, 0, existing, name, sizeof(name), kind, sizeof(kind),
                            source, sizeof(source), set_type, sizeof(set_type),
-                           set_name, sizeof(set_name), trust, sizeof(trust),
+                           set_name, sizeof(set_name), family, sizeof(family),
+                           table, sizeof(table), trust, sizeof(trust),
                            &enabled, &refresh, &timeout, &max_elements,
                            auth_user, sizeof(auth_user), auth_pass, sizeof(auth_pass),
                            &clear_pass, err, sizeof(err)) != 0) {
@@ -484,22 +517,26 @@ static int handle_feeds_update(http_request_t *req, http_response_t *res, void *
 
     MYSQL_STMT *upd = db_prepare(conn,
         "UPDATE threat_feeds SET name=?,kind=?,source=?,set_type=?,set_name=?,"
-        "trust=?,enabled=?,refresh_seconds=?,timeout_seconds=?,max_elements=?,"
-        "auth_username=?,auth_password=? WHERE id=? AND tenant_id=?");
+        "target_family=?,target_table=?,trust=?,enabled=?,refresh_seconds=?,"
+        "timeout_seconds=?,max_elements=?,auth_username=?,auth_password=? "
+        "WHERE id=? AND tenant_id=?");
     int rc = -1, dup = 0;
     if (upd) {
         char *p_name = name, *p_kind = kind, *p_source = source;
-        char *p_set_type = set_type, *p_set_name = set_name, *p_trust = trust;
+        char *p_set_type = set_type, *p_set_name = set_name;
+        char *p_family = family, *p_table = table, *p_trust = trust;
         char *p_auth_user = auth_user, *p_auth_pass = auth_pass;
         if (clear_pass) {
             rc = db_stmt_exec(upd, 2, &p_name, 2, &p_kind, 2, &p_source,
-                              2, &p_set_type, 2, &p_set_name, 2, &p_trust,
+                              2, &p_set_type, 2, &p_set_name, 2, &p_family,
+                              2, &p_table, 2, &p_trust,
                               1, &enabled, 1, &refresh, 1, &timeout,
                               1, &max_elements, 2, &p_auth_user, 0,
                               1, &id, 1, &tid);
         } else {
             rc = db_stmt_exec(upd, 2, &p_name, 2, &p_kind, 2, &p_source,
-                              2, &p_set_type, 2, &p_set_name, 2, &p_trust,
+                              2, &p_set_type, 2, &p_set_name, 2, &p_family,
+                              2, &p_table, 2, &p_trust,
                               1, &enabled, 1, &refresh, 1, &timeout,
                               1, &max_elements, 2, &p_auth_user,
                               2, &p_auth_pass, 1, &id, 1, &tid);
@@ -890,6 +927,187 @@ static int handle_feed_rollback(http_request_t *req, http_response_t *res,
     return http_response_json(res, 200, obj);
 }
 
+static int handle_feed_apply(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    int id;
+    if (parse_id(req->route_params[0], &id) != 0)
+        return http_response_text(res, 400, "Invalid ID");
+    if (!req->json || req->json->type != JSON_OBJECT)
+        return http_response_text(res, 400, "Invalid JSON");
+    int tid = get_tenant_id(req);
+    int uid = get_user_id(req);
+    char id_str[16];
+    snprintf(id_str, sizeof(id_str), "%d", id);
+    if (approval_require(req, res, pool, "feed.apply", "feed", id_str, 0,
+                         req->body ? req->body : "{}") != 0)
+        return 0;
+
+    int group_id = (int)json_get_number(req->json, "group_id", 0);
+    if (group_id <= 0) return http_response_text(res, 400, "group_id required");
+    int canary = (int)json_get_number(req->json, "canary_server_id", 0);
+    const char *mode = json_get_string(req->json, "mode", "manual");
+    int batch_size = (int)json_get_number(req->json, "batch_size", 1);
+    int max_failures = (int)json_get_number(req->json, "max_failures", 1);
+
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    json_value_t *row = NULL;
+    int fr = fetch_feed_row(conn, id, tid, &row);
+    if (fr <= 0) {
+        json_free(row);
+        db_pool_release(pool, conn);
+        return http_response_text(res, fr == 0 ? 404 : 500,
+                                  fr == 0 ? "Not found" : "DB query failed");
+    }
+    int current_rev = (int)json_get_number(row, "current_revision", 0);
+    if (current_rev <= 0) {
+        json_free(row);
+        db_pool_release(pool, conn);
+        return http_response_text(res, 409, "Feed has no successful revision");
+    }
+    char family[17] = "", table[65] = "", set_type[32] = "", set_name[65] = "";
+    snprintf(family, sizeof(family), "%s", json_get_string(row, "target_family", "inet"));
+    snprintf(table, sizeof(table), "%s", json_get_string(row, "target_table", "filter"));
+    snprintf(set_type, sizeof(set_type), "%s", json_get_string(row, "set_type", "ipv4_addr"));
+    const char *feed_set_name = json_get_string(row, "set_name", "");
+    const char *feed_name = json_get_string(row, "name", "");
+    snprintf(set_name, sizeof(set_name), "%s",
+             feed_set_name[0] ? feed_set_name : feed_name);
+
+    /* Load the current good revision snapshot. */
+    MYSQL_STMT *rstmt = db_prepare(conn,
+        "SELECT snapshot FROM threat_feed_revisions "
+        "WHERE feed_id=? AND revision=? AND status='ok'");
+    json_value_t *rrow = NULL;
+    int src = rstmt ? db_stmt_query_single(rstmt, &rrow, 1, &id, 1, &current_rev) : -1;
+    if (rstmt) db_stmt_close(rstmt);
+    if (src != 0 || !rrow || rrow->type != JSON_OBJECT) {
+        json_free(rrow);
+        json_free(row);
+        db_pool_release(pool, conn);
+        return http_response_text(res, 409, "Current revision snapshot unavailable");
+    }
+    char *snap = (char *)json_get_string(rrow, "snapshot", "");
+    char *perr = NULL;
+    json_value_t *elements = snap && *snap ? json_parse(snap, strlen(snap), &perr) : NULL;
+    free(perr);
+    json_free(rrow);
+    json_free(row);
+    db_pool_release(pool, conn);
+    if (!elements || elements->type != JSON_ARRAY) {
+        json_free(elements);
+        return http_response_text(res, 409, "Revision snapshot is not an element list");
+    }
+
+    json_value_t *doc = NULL;
+    char derr[256] = "";
+    if (feed_build_document(elements, family, table, set_name, set_type,
+                            &doc, derr, sizeof(derr)) != 0) {
+        json_free(elements);
+        return http_response_text(res, 400, derr[0] ? derr : "Cannot build document");
+    }
+    json_free(elements);
+    if (transfer_validate_document(doc, derr, sizeof(derr)) != 0 ||
+        policy_template_validate("firewall_baseline", doc, derr, sizeof(derr)) != 0) {
+        json_free(doc);
+        return http_response_text(res, 400, derr[0] ? derr : "Document invalid");
+    }
+    char *payload_str = json_stringify(doc, 0);
+    if (!payload_str) {
+        json_free(doc);
+        return http_response_text(res, 500, "Out of memory");
+    }
+    char checksum[65] = "";
+    if (nftmc_sha256_hex(payload_str, strlen(payload_str), checksum,
+                         sizeof(checksum)) != 0) {
+        free(payload_str);
+        json_free(doc);
+        return http_response_text(res, 500, "Checksum failed");
+    }
+
+    /* Create or version the feed's policy template. */
+    char template_name[32];
+    snprintf(template_name, sizeof(template_name), "feed-%d", id);
+    int template_id = 0, template_version = 0, ok = 0;
+    conn = db_pool_acquire(pool);
+    if (!conn) {
+        free(payload_str);
+        json_free(doc);
+        return http_response_text(res, 500, "DB unavailable");
+    }
+    if (db_begin(conn) == 0) {
+        MYSQL_STMT *sel = db_prepare(conn,
+            "SELECT id,current_version FROM policy_templates "
+            "WHERE tenant_id=? AND name=?");
+        json_value_t *trow = NULL;
+        char *tnp = template_name;
+        int trc = sel ? db_stmt_query_single(sel, &trow, 1, &tid, 2, &tnp) : -1;
+        if (sel) db_stmt_close(sel);
+        if (trc == 0 && trow && trow->type == JSON_OBJECT) {
+            template_id = (int)json_get_number(trow, "id", 0);
+            template_version = (int)json_get_number(trow, "current_version", 0) + 1;
+        } else {
+            template_id = 0;
+            template_version = 1;
+        }
+        json_free(trow);
+        if (template_id == 0) {
+            MYSQL_STMT *ins = db_prepare(conn,
+                "INSERT INTO policy_templates (tenant_id,name,kind,description,"
+                "current_version,created_by) VALUES (?,?,'firewall_baseline',?,1,?)");
+            char *tnp = template_name;
+            char *desc = (char *)"threat-intel feed";
+            if (ins && db_stmt_exec(ins, 1, &tid, 2, &tnp, 2, &desc, 1, &uid) == 0) {
+                template_id = (int)mysql_stmt_insert_id(ins);
+            }
+            if (ins) db_stmt_close(ins);
+        }
+        if (template_id > 0) {
+            MYSQL_STMT *ver = db_prepare(conn,
+                "INSERT INTO policy_template_versions (template_id,version,payload,"
+                "checksum,created_by) VALUES (?,?,?,?,?)");
+            char *checksum_p = checksum;
+            if (ver && db_stmt_exec(ver, 1, &template_id, 1, &template_version,
+                                    2, &payload_str, 2, &checksum_p, 1, &uid) == 0) {
+                if (template_version == 1) {
+                    ok = 1; /* template insert already set current_version=1 */
+                } else {
+                    MYSQL_STMT *upd = db_prepare(conn,
+                        "UPDATE policy_templates SET current_version=? WHERE id=?");
+                    ok = (upd && db_stmt_exec(upd, 1, &template_version, 1, &template_id) == 0);
+                    if (upd) db_stmt_close(upd);
+                }
+            }
+            if (ver) db_stmt_close(ver);
+        }
+        if (ok) db_commit(conn); else db_rollback(conn);
+    }
+    free(payload_str);
+    json_free(doc);
+    if (!ok || template_id <= 0) {
+        db_pool_release(pool, conn);
+        return http_response_text(res, 500, "Cannot version feed template");
+    }
+
+    int rollout_id = 0;
+    char rerr[256] = "";
+    int rrc = rollout_create_for_group(pool, tid, template_id, group_id, canary,
+                                       mode, batch_size, max_failures, uid,
+                                       &rollout_id, rerr, sizeof(rerr));
+    db_pool_release(pool, conn);
+    if (rrc != 0) {
+        return http_response_text(res, rrc == -1 && strstr(rerr, "not found") ? 404 : 500,
+                                  rerr[0] ? rerr : "Cannot create rollout");
+    }
+
+    json_value_t *obj = json_object();
+    json_object_set(obj, "rollout_id", json_number(rollout_id));
+    json_object_set(obj, "template_id", json_number(template_id));
+    json_object_set(obj, "template_version", json_number(template_version));
+    json_object_set(obj, "revision", json_number(current_rev));
+    return http_response_json(res, 201, obj);
+}
+
 int feeds_register_routes(http_server_t *srv, db_pool_t *pool) {
     http_server_add_route(srv, "GET", "/api/v1/feeds", handle_feeds_list, pool);
     http_server_add_route(srv, "POST", "/api/v1/feeds", handle_feeds_create, pool);
@@ -903,6 +1121,8 @@ int feeds_register_routes(http_server_t *srv, db_pool_t *pool) {
                           handle_feed_revision_get, pool);
     http_server_add_route(srv, "POST", "/api/v1/feeds/{id}/rollback",
                           handle_feed_rollback, pool);
+    http_server_add_route(srv, "POST", "/api/v1/feeds/{id}/apply",
+                          handle_feed_apply, pool);
     return 0;
 }
 

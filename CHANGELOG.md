@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   immutable `threat_feed_revisions` snapshots that keep the last good revision
   on fetch failure, and tenant `threat_feed_allowlists` for never-block
   protection. `install.sh` runs the migration.
+- Threat-intel feed rollout apply (`POST /feeds/{id}/apply`): builds a
+  version-2 firewall document with the current good revision's elements as an
+  `interval` named set, versions the feed's `feed-<id>` policy template and
+  creates a canary rollout for a server group via the existing rollout engine
+  (`rollout_create_for_group` is now shared with the rollout API). Gated by
+  the `feed.apply` approval action.
 - Threat-intel feed API (`modules/feeds/feeds_api.c`): admin-only CRUD for
   feeds, manual fetch with immutable revisions, revision listing/detail and
   rollback pinning. Fetch/parse failures record a `failed` revision and keep

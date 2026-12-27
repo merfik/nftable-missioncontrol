@@ -161,6 +161,49 @@ int main(void) {
 
     json_free(def);
 
+    /* ---- firewall document builder ---- */
+    {
+        json_value_t *elems = parse("[{\"value\":\"192.0.2.1\"},{\"value\":\"198.51.100.0/24\"}]");
+        json_value_t *doc = NULL;
+        char err[160] = "";
+        check(feed_build_document(elems, "inet", "filter", "blocked4",
+                                  "ipv4_addr", &doc, err, sizeof(err)) == 0,
+              "document builds");
+        check(doc && json_get_number(doc, "version", 0) == 2, "document version 2");
+        json_value_t *tables = json_object_get(doc, "tables");
+        check(tables && tables->type == JSON_ARRAY && tables->data.array.count == 1,
+              "document has one table");
+        json_value_t *table = tables ? tables->data.array.items[0] : NULL;
+        check(table && strcmp(json_get_string(table, "family", ""), "inet") == 0 &&
+              strcmp(json_get_string(table, "name", ""), "filter") == 0,
+              "table family/name");
+        json_value_t *sets = table ? json_object_get(table, "sets") : NULL;
+        check(sets && sets->type == JSON_ARRAY && sets->data.array.count == 1,
+              "table has one set");
+        json_value_t *set = sets ? sets->data.array.items[0] : NULL;
+        check(set && strcmp(json_get_string(set, "name", ""), "blocked4") == 0 &&
+              strcmp(json_get_string(set, "type", ""), "ipv4_addr") == 0,
+              "set name/type");
+        json_value_t *selems = set ? json_object_get(set, "elements") : NULL;
+        check(selems && selems->type == JSON_ARRAY && selems->data.array.count == 2,
+              "set elements cloned");
+        char *doc_str = doc ? json_stringify(doc, 0) : NULL;
+        check(doc_str && strstr(doc_str, "\"apply\":true") != NULL,
+              "document applies on import");
+        free(doc_str);
+        json_free(doc);
+        json_free(elems);
+
+        check(feed_build_document(elems, "xxx", "filter", "s", "ipv4_addr",
+                                  NULL, err, sizeof(err)) == -1, "bad family rejected");
+        check(feed_build_document(elems, "inet", "bad name!", "s", "ipv4_addr",
+                                  NULL, err, sizeof(err)) == -1, "bad table rejected");
+        check(feed_build_document(elems, "inet", "filter", "set", "ipv4_addr",
+                                  NULL, err, sizeof(err)) == -1, "reserved set name rejected");
+        check(feed_build_document(elems, "inet", "filter", "s", "inet_service",
+                                  NULL, err, sizeof(err)) == -1, "non-IP set type rejected");
+    }
+
     /* ---- feed fetch helpers ---- */
     {
         char auth[256];

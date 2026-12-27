@@ -241,6 +241,7 @@ under `/var/lib/nftmc/`.
 | GET | `/feeds/{id}/revisions` | — |
 | GET | `/feeds/{id}/revisions/{rev}` | — |
 | POST | `/feeds/{id}/rollback` | `{"revision": N}` |
+| POST | `/feeds/{id}/apply` | `{"group_id","canary_server_id"?,"mode"?,"batch_size"?,"max_failures"?}` |
 
 `kind` is `url`, `file` or `resolver`. URL feeds must use `https://`, resolve
 to a public address (SSRF guard) and never follow redirects; file feeds are
@@ -259,8 +260,20 @@ never apply an empty or broken feed. Successful fetches return
 `{"revision","elements","accepted","duplicates","allowlisted","rejected","checksum"}`;
 `304 Not Modified` responses return `{"not_modified":true}` without a new
 revision. `POST /feeds/{id}/rollback` pins `current_revision` to an existing
-good revision. Fetches can be gated with the `feed.fetch` approval action.
-All feed endpoints are admin-only (feed configuration may embed credentials).
+good revision.
+
+`POST /feeds/{id}/apply` builds a version-2 `firewall_baseline` document from
+the current good revision (one named set, always with the `interval` flag so
+CIDR elements are valid), stores it as a new version of the feed's
+`feed-<id>` policy template and creates a pending canary rollout for
+`group_id` through the existing rollout engine. The response is
+`{"rollout_id","template_id","template_version","revision"}`; start/advance/
+abort/rollback the rollout with the normal `/rollouts/{id}/...` endpoints.
+Apply is gated with the `feed.apply` approval action. Note: rolling back to a
+previous state whose document contains no tables restores the database but
+does not flush an already-applied live ruleset (a pre-existing apply
+reconciliation limitation). All feed endpoints are admin-only (feed
+configuration may embed credentials).
 
 ## Users (admin only)
 

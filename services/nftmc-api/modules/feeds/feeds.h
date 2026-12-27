@@ -53,4 +53,19 @@ int feed_parse_elements(const char *set_type, const char *text, size_t len,
                         json_value_t **out_elements,
                         feed_parse_stats_t *stats, char *err, size_t errcap);
 
+/* Validate a target table family/name pair used for feed rollouts. */
+int feed_target_valid(const char *family, const char *table_name);
+
+/*
+ * Build a version-2 firewall export document containing one named set with
+ * the given elements, suitable for a firewall_baseline policy template and
+ * the existing rollout engine. `family`/`table_name`/`set_name` are validated
+ * (set names against the nft identifier rules). On success *out receives a new
+ * JSON document; returns 0 on success, -1 with err.
+ */
+int feed_build_document(const json_value_t *elements, const char *family,
+                        const char *table_name, const char *set_name,
+                        const char *set_type, json_value_t **out,
+                        char *err, size_t errcap);
+
 #endif
