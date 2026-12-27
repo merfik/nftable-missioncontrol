@@ -218,6 +218,23 @@ int main(void) {
         check(metrics_render(NULL, buf, sizeof(buf)) == -1, "metrics NULL rejected");
     }
 
+    /* ---- Audit hash chain (pure helper) ---- */
+    {
+        char h1[65], h2[65], h3[65], h4[65];
+        audit_row_hash(NULL, 1, 1, 1, "create", "table", "", "1.2.3.4", "{}",
+                       "2026-01-01 00:00:00", h1, sizeof(h1));
+        check(strlen(h1) == 64, "audit row hash length");
+        audit_row_hash(NULL, 1, 1, 1, "create", "table", "", "1.2.3.4", "{}",
+                       "2026-01-01 00:00:00", h2, sizeof(h2));
+        check(strcmp(h1, h2) == 0, "audit row hash deterministic");
+        audit_row_hash(NULL, 1, 1, 1, "update", "table", "", "1.2.3.4", "{}",
+                       "2026-01-01 00:00:00", h3, sizeof(h3));
+        check(strcmp(h1, h3) != 0, "audit hash covers action");
+        audit_row_hash(h1, 2, 1, 1, "create", "table", "", "1.2.3.4", "{}",
+                       "2026-01-01 00:00:01", h4, sizeof(h4));
+        check(strcmp(h1, h4) != 0 && strlen(h4) == 64, "audit hash chains prev");
+    }
+
     printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

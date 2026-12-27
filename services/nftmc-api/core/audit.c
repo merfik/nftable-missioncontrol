@@ -2,12 +2,15 @@
 #define _GNU_SOURCE
 #include "audit.h"
 #include "nftmc_json.h"
+#include "nftmc_sha256.h"
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <syslog.h>
+#include <time.h>
 
 int audit_should_log(const char *method) {
     return method &&
@@ -135,6 +138,60 @@ const char *request_client_ip(http_request_t *req) {
     return buf;
 }
 
+/* Serialises hash-chain reads/writes: audit entries are appended from many
+   request threads and the chain must stay contiguous. */
+static pthread_mutex_t audit_chain_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static const char audit_genesis[65] =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+
+void audit_row_hash(const char *prev_hash, long long id, int tenant_id,
+                    int user_id, const char *action, const char *target_type,
+                    const char *target_id, const char *ip, const char *diff,
+                    const char *created_at, char *out, size_t cap) {
+    if (!out || cap < 65) return;
+    const char *prev = (prev_hash && strlen(prev_hash) == 64) ? prev_hash : audit_genesis;
+    const char *fields[] = {
+        prev, action, target_type, target_id, ip, diff, created_at, NULL
+    };
+    size_t need = 64 + 32 + 1; /* id + tenant + user numeric slack */
+    for (int i = 0; i < 7; i++) if (fields[i]) need += strlen(fields[i]);
+    char *buf = malloc(need + 8);
+    if (!buf) { out[0] = '\0'; return; }
+    int n = snprintf(buf, need + 8, "%s|%lld|%d|%d|", prev, id, tenant_id, user_id);
+    size_t off = (n > 0 && (size_t)n < need + 8) ? (size_t)n : 0;
+    /* action|target_type|target_id|ip|diff|created_at */
+    for (int i = 1; i <= 6; i++) {
+        const char *f = fields[i] ? fields[i] : "";
+        size_t fl = strlen(f);
+        if (off + fl + 1 < need + 8) {
+            memcpy(buf + off, f, fl);
+            off += fl;
+            buf[off++] = '|';
+        }
+    }
+    if (nftmc_sha256_hex(buf, off, out, cap) != 0) out[0] = '\0';
+    free(buf);
+}
+
+/* Fetch the most recent row_hash (genesis when the log is empty). */
+static int audit_last_hash(MYSQL *conn, char out[65]) {
+    snprintf(out, 65, "%s", audit_genesis);
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT row_hash FROM audit_log ORDER BY id DESC LIMIT 1");
+    if (!stmt) return -1;
+    json_value_t *row = NULL;
+    int rc = db_stmt_query_single(stmt, &row);
+    db_stmt_close(stmt);
+    if (rc != 0) { json_free(row); return -1; }
+    if (row && row->type == JSON_OBJECT) {
+        const char *h = json_get_string(row, "row_hash", NULL);
+        if (h && strlen(h) == 64) snprintf(out, 65, "%s", h);
+    }
+    json_free(row);
+    return 0;
+}
+
 static void audit_write(db_pool_t *pool, int tenant_id, int user_id,
                         const char *action, const char *target_type,
                         const char *target_id, const char *ip, json_value_t *diff) {
@@ -147,27 +204,71 @@ static void audit_write(db_pool_t *pool, int tenant_id, int user_id,
                action ? action : "?");
         return;
     }
+    pthread_mutex_lock(&audit_chain_mutex);
+    char prev_hash[65];
+    if (audit_last_hash(conn, prev_hash) != 0) snprintf(prev_hash, sizeof(prev_hash), "%s", audit_genesis);
+
+    /* Explicit created_at so the hash can cover the exact stored timestamp. */
+    char created[20];
+    time_t now = time(NULL);
+    struct tm tm_buf;
+    char ts[20];
+    if (gmtime_r(&now, &tm_buf) &&
+        strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tm_buf)) {
+        snprintf(created, sizeof(created), "%s", ts);
+    } else {
+        snprintf(created, sizeof(created), "%s", "1970-01-01 00:00:00");
+    }
+
     MYSQL_STMT *stmt = db_prepare(conn,
-        "INSERT INTO audit_log (tenant_id,user_id,action,target_type,target_id,ip,diff) "
-        "VALUES (?,?,?,?,?,?,?)");
+        "INSERT INTO audit_log (tenant_id,user_id,action,target_type,target_id,ip,"
+        "diff,created_at,prev_hash) VALUES (?,?,?,?,?,?,?,?,?)");
     if (!stmt) {
         /* Audit failures must be visible: a silently dropped entry is a
            compliance gap, so log every one. */
         syslog(LOG_ERR, "audit: INSERT prepare failed for %s (%s); entry not recorded",
                action ? action : "?", mysql_error(conn));
+        pthread_mutex_unlock(&audit_chain_mutex);
         db_pool_release(pool, conn);
         free(diff_str);
         return;
     }
     const char *a = action, *tt = target_type, *ti = target_id, *ipv = ip;
+    const char *diff_p = diff_str;
+    char *created_p = created, *prev_p = prev_hash;
     int rc = (user_id > 0)
-        ? db_stmt_exec(stmt, 1, &tenant_id, 1, &user_id, 2, &a, 2, &tt, 2, &ti, 2, &ipv, 2, &diff_str)
-        : db_stmt_exec(stmt, 1, &tenant_id, 0, 2, &a, 2, &tt, 2, &ti, 2, &ipv, 2, &diff_str);
+        ? db_stmt_exec(stmt, 1, &tenant_id, 1, &user_id, 2, &a, 2, &tt, 2, &ti,
+                       2, &ipv, 2, &diff_p, 2, &created_p, 2, &prev_p)
+        : db_stmt_exec(stmt, 1, &tenant_id, 0, 2, &a, 2, &tt, 2, &ti,
+                       2, &ipv, 2, &diff_p, 2, &created_p, 2, &prev_p);
+    long long new_id = (rc == 0) ? (long long)mysql_stmt_insert_id(stmt) : 0;
+    db_stmt_close(stmt);
     if (rc != 0) {
         syslog(LOG_ERR, "audit: INSERT failed for %s (%s); entry not recorded",
                action ? action : "?", mysql_stmt_error(stmt));
+        pthread_mutex_unlock(&audit_chain_mutex);
+        db_pool_release(pool, conn);
+        free(diff_str);
+        return;
     }
-    db_stmt_close(stmt);
+
+    /* Compute and store this row's hash, chaining from prev_hash. */
+    char row_hash[65];
+    audit_row_hash(prev_hash, new_id, tenant_id, user_id, action, target_type,
+                   target_id, ip, diff_str ? diff_str : "", created,
+                   row_hash, sizeof(row_hash));
+    MYSQL_STMT *upd = db_prepare(conn,
+        "UPDATE audit_log SET row_hash=? WHERE id=?");
+    if (upd) {
+        char *rh = row_hash;
+        if (db_stmt_exec(upd, 2, &rh, 3, &new_id) != 0) {
+            syslog(LOG_ERR, "audit: row_hash UPDATE failed for id %lld (%s); "
+                            "chain will need --audit-backfill",
+                   new_id, mysql_stmt_error(upd));
+        }
+        db_stmt_close(upd);
+    }
+    pthread_mutex_unlock(&audit_chain_mutex);
     db_pool_release(pool, conn);
     free(diff_str);
 }
@@ -218,4 +319,68 @@ void audit_login_attempt(db_pool_t *pool, http_request_t *req, const char *usern
     audit_write(pool, tenant_id > 0 ? tenant_id : 1, user_id, "login", "auth", "",
                 request_client_ip(req), diff);
     json_free(diff);
+}
+
+int audit_backfill(db_pool_t *pool, char *err, size_t errcap) {
+    if (err && errcap) err[0] = '\0';
+    if (!pool) {
+        if (err && errcap) snprintf(err, errcap, "no DB pool");
+        return -1;
+    }
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) {
+        if (err && errcap) snprintf(err, errcap, "DB unavailable");
+        return -1;
+    }
+    pthread_mutex_lock(&audit_chain_mutex);
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT id,tenant_id,user_id,action,target_type,target_id,ip,"
+        "CAST(diff AS CHAR) AS diff,created_at,row_hash FROM audit_log "
+        "ORDER BY id ASC");
+    json_value_t *rows = NULL;
+    int rc = stmt ? db_stmt_query(stmt, &rows) : -1;
+    if (stmt) db_stmt_close(stmt);
+    if (rc != 0 || !rows || rows->type != JSON_ARRAY) {
+        json_free(rows);
+        pthread_mutex_unlock(&audit_chain_mutex);
+        db_pool_release(pool, conn);
+        if (err && errcap) snprintf(err, errcap, "cannot read audit_log");
+        return -1;
+    }
+    char prev_hash[65];
+    snprintf(prev_hash, sizeof(prev_hash), "%s", audit_genesis);
+    int chained = 0;
+    for (size_t i = 0; i < rows->data.array.count; i++) {
+        json_value_t *r = rows->data.array.items[i];
+        long long id = (long long)json_get_number(r, "id", 0);
+        const char *existing = json_get_string(r, "row_hash", NULL);
+        if (existing && strlen(existing) == 64) {
+            snprintf(prev_hash, sizeof(prev_hash), "%s", existing);
+            continue;
+        }
+        int tenant_id = (int)json_get_number(r, "tenant_id", 0);
+        int user_id = (int)json_get_number(r, "user_id", 0);
+        const char *action = json_get_string(r, "action", "");
+        const char *tt = json_get_string(r, "target_type", "");
+        const char *ti = json_get_string(r, "target_id", "");
+        const char *ip = json_get_string(r, "ip", "");
+        const char *diff = json_get_string(r, "diff", "");
+        const char *created = json_get_string(r, "created_at", "");
+        char row_hash[65];
+        audit_row_hash(prev_hash, id, tenant_id, user_id, action, tt, ti,
+                       ip, diff, created, row_hash, sizeof(row_hash));
+        MYSQL_STMT *upd = db_prepare(conn,
+            "UPDATE audit_log SET prev_hash=?, row_hash=? WHERE id=?");
+        if (upd) {
+            char *ph = prev_hash, *rh = row_hash;
+            if (db_stmt_exec(upd, 2, &ph, 2, &rh, 3, &id) == 0) chained++;
+            db_stmt_close(upd);
+        }
+        snprintf(prev_hash, sizeof(prev_hash), "%s", row_hash);
+    }
+    json_free(rows);
+    pthread_mutex_unlock(&audit_chain_mutex);
+    db_pool_release(pool, conn);
+    if (err && errcap) snprintf(err, errcap, "%d", chained);
+    return 0;
 }

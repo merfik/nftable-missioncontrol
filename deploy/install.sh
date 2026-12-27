@@ -153,7 +153,8 @@ for migration in \
     migrate_v10_approval_votes.sql \
     migrate_v11_named_sets.sql \
     migrate_v12_threat_feeds.sql \
-    migrate_v13_rollout_auto_rollback.sql; do
+    migrate_v13_rollout_auto_rollback.sql \
+    migrate_v14_audit_hash_chain.sql; do
     if ! mariadb -u root nftmc < "$SCRIPT_DIR/$migration" 2>"$MIG_LOG"; then
         log_error "Migration $migration failed:"
         cat "$MIG_LOG" >&2 || true

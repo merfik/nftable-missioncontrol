@@ -209,6 +209,19 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    /* One-shot maintenance utility: chain pre-existing audit rows. */
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--audit-backfill") == 0) {
+            char err[256] = "";
+            if (audit_backfill(g_db_pool, err, sizeof(err)) != 0) {
+                fprintf(stderr, "audit_backfill failed: %s\n", err);
+                return 1;
+            }
+            printf("audit_backfill: %s row(s) chained\n", err);
+            return 0;
+        }
+    }
+
     int backlog = config_get_int(cfg, "backlog", 128);
     g_server = http_server_create(socket_path, backlog);
     if (!g_server) {
