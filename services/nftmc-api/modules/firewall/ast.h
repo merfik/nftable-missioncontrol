@@ -70,16 +70,39 @@ typedef struct {
 } nft_chain_spec_t;
 
 typedef struct {
+    const char *value; /* element value, normalized by the renderer */
+    int timeout;       /* optional per-element timeout in seconds, 0 = set default */
+} nft_set_element_spec_t;
+
+typedef struct {
+    const char *name;
+    const char *type;  /* ipv4_addr, ipv6_addr, inet_service, inet_proto, ether_addr */
+    const char *flags; /* comma/space separated: interval, timeout (or NULL/"") */
+    int timeout;       /* optional default timeout in seconds, 0 = none */
+    const nft_set_element_spec_t *elements;
+    size_t element_count;
+} nft_set_spec_t;
+
+typedef struct {
     const char *family;  /* ip, ip6, inet, arp, bridge, netdev */
     const char *name;
     const nft_chain_spec_t *chains;
     size_t chain_count;
+    const nft_set_spec_t *sets; /* rendered before chains */
+    size_t set_count;
 } nft_table_spec_t;
 
 /* Render one chain (header, optional base-chain attributes, rules, closing brace). */
 int nft_render_chain(const nft_chain_spec_t *chain, char *out, size_t cap, size_t *written);
 
-/* Render a full `table <family> <name> { ... }` block. */
+/*
+ * Render one named `set <name> { ... }` block (type, flags, timeout and
+ * deterministically sorted elements). Elements are normalized and validated
+ * with the named-set rules; invalid definitions return AST_ERR_INVALID.
+ */
+int nft_render_set(const nft_set_spec_t *set, char *out, size_t cap, size_t *written);
+
+/* Render a full `table <family> <name> { ... }` block (sets before chains). */
 int nft_render_table(const nft_table_spec_t *table, char *out, size_t cap, size_t *written);
 
 #endif
