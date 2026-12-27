@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `deploy/failover-probe.sh` gap metric: the maximum interruption was only
+  updated on successful polls, so an outage still in progress when the probe
+  ended (e.g. a slow failover) was never recorded — Scenario 1 reported
+  `max_gap=1.056s` despite a ~minute-long outage. The probe now measures
+  "time since the last successful poll" on every tick, so in-progress and
+  trailing outages are captured; the summary gains `down_at_end` and
+  `trailing_outage_s`. Validated live: a ~7 s panel API stop is now reported
+  as `max_gap≈9.3s` and correctly flagged as an SLO violation.
+
 ### Changed
 - `docs/CHAOS-SOAK-REPORT.md`: recorded the tier3-dc Scenario 1 run. The fenced
   auto-failover mechanism works (power-cut primary → verified fence → standby
