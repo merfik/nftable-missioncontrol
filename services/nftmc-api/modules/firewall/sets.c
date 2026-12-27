@@ -646,3 +646,345 @@ int nft_set_diff_elements(const json_value_t *old_elements,
     free(new_items);
     return 0;
 }
+
+/* ---------- incremental element reconciliation script ---------- */
+
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+    int failed;
+} set_sbuf_t;
+
+static void set_sbuf_addf(set_sbuf_t *b, const char *fmt, ...) {
+    if (b->failed) return;
+    va_list ap;
+    va_start(ap, fmt);
+    va_list copy;
+    va_copy(copy, ap);
+    int need = vsnprintf(NULL, 0, fmt, copy);
+    va_end(copy);
+    if (need < 0) { va_end(ap); b->failed = 1; return; }
+    if (b->len + (size_t)need + 1 > b->cap) {
+        size_t ncap = b->cap ? b->cap : 128;
+        while (ncap < b->len + (size_t)need + 1) ncap *= 2;
+        char *nd = realloc(b->data, ncap);
+        if (!nd) { va_end(ap); b->failed = 1; return; }
+        b->data = nd;
+        b->cap = ncap;
+    }
+    vsnprintf(b->data + b->len, b->cap - b->len, fmt, ap);
+    va_end(ap);
+    b->len += (size_t)need;
+}
+
+/* Element values in reconciliation scripts must be single safe nft tokens. */
+static int set_diff_value_valid(const char *v) {
+    if (!v || !*v) return 0;
+    size_t len = strlen(v);
+    if (len > NFT_SET_MAX_VALUE_LEN) return 0;
+    for (const unsigned char *p = (const unsigned char *)v; *p; p++) {
+        if (isalnum(*p)) continue;
+        if (strchr(".:/_-", *p)) continue;
+        return 0;
+    }
+    return 1;
+}
+
+static int set_diff_family_valid(const char *f) {
+    static const char *const families[] = {
+        "ip", "ip6", "inet", "arp", "bridge", "netdev", NULL
+    };
+    if (!f) return 0;
+    for (int i = 0; families[i]; i++) {
+        if (strcmp(f, families[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+int nft_set_diff_script(const char *family, const char *table, const char *name,
+                        const json_value_t *old_elements,
+                        const json_value_t *new_elements,
+                        char **script_out, nft_elem_diff_t *out) {
+    if (script_out) *script_out = NULL;
+    if (out) memset(out, 0, sizeof(*out));
+    if (!script_out || !set_diff_family_valid(family) ||
+        !nft_name_is_valid(table) || !nft_set_name_is_valid(name)) {
+        return -1;
+    }
+    elem_pair_t *old_items = NULL, *new_items = NULL;
+    size_t oc = 0, nc = 0;
+    if (collect_elements(old_elements, &old_items, &oc) != 0 ||
+        collect_elements(new_elements, &new_items, &nc) != 0) {
+        free(old_items);
+        free(new_items);
+        return -1;
+    }
+    for (size_t i = 0; i < oc; i++) {
+        if (!set_diff_value_valid(old_items[i].value)) {
+            free(old_items);
+            free(new_items);
+            return -1;
+        }
+    }
+    for (size_t j = 0; j < nc; j++) {
+        if (!set_diff_value_valid(new_items[j].value)) {
+            free(old_items);
+            free(new_items);
+            return -1;
+        }
+    }
+
+    set_sbuf_t sb = {0};
+    nft_elem_diff_t counts = {0};
+    size_t i = 0, j = 0;
+    while (i < oc && j < nc) {
+        int c = strcmp(old_items[i].value, new_items[j].value);
+        if (c < 0) {
+            set_sbuf_addf(&sb, "delete element %s %s %s { %s }\n",
+                          family, table, name, old_items[i].value);
+            counts.removed++;
+            i++;
+        } else if (c > 0) {
+            if (new_items[j].timeout > 0) {
+                set_sbuf_addf(&sb, "add element %s %s %s { %s timeout %ds }\n",
+                              family, table, name, new_items[j].value,
+                              new_items[j].timeout);
+            } else {
+                set_sbuf_addf(&sb, "add element %s %s %s { %s }\n",
+                              family, table, name, new_items[j].value);
+            }
+            counts.added++;
+            j++;
+        } else {
+            if (old_items[i].timeout != new_items[j].timeout) {
+                set_sbuf_addf(&sb, "delete element %s %s %s { %s }\n",
+                              family, table, name, old_items[i].value);
+                if (new_items[j].timeout > 0) {
+                    set_sbuf_addf(&sb, "add element %s %s %s { %s timeout %ds }\n",
+                                  family, table, name, new_items[j].value,
+                                  new_items[j].timeout);
+                } else {
+                    set_sbuf_addf(&sb, "add element %s %s %s { %s }\n",
+                                  family, table, name, new_items[j].value);
+                }
+                counts.changed++;
+            }
+            i++;
+            j++;
+        }
+    }
+    while (i < oc) {
+        set_sbuf_addf(&sb, "delete element %s %s %s { %s }\n",
+                      family, table, name, old_items[i].value);
+        counts.removed++;
+        i++;
+    }
+    while (j < nc) {
+        if (new_items[j].timeout > 0) {
+            set_sbuf_addf(&sb, "add element %s %s %s { %s timeout %ds }\n",
+                          family, table, name, new_items[j].value,
+                          new_items[j].timeout);
+        } else {
+            set_sbuf_addf(&sb, "add element %s %s %s { %s }\n",
+                          family, table, name, new_items[j].value);
+        }
+        counts.added++;
+        j++;
+    }
+    free(old_items);
+    free(new_items);
+    if (sb.failed) {
+        free(sb.data);
+        return -1;
+    }
+    if (!sb.data) sb.data = strdup("");
+    if (!sb.data) return -1;
+    *script_out = sb.data;
+    if (out) *out = counts;
+    return 0;
+}
+
+/* ---------- export document set diff ---------- */
+
+static json_value_t *doc_find_table(const json_value_t *doc, const char *family,
+                                    const char *name) {
+    if (!doc || doc->type != JSON_OBJECT || !family || !name) return NULL;
+    json_value_t *tables = json_object_get((json_value_t *)doc, "tables");
+    if (!tables || tables->type != JSON_ARRAY) return NULL;
+    for (size_t i = 0; i < tables->data.array.count; i++) {
+        json_value_t *t = tables->data.array.items[i];
+        if (!t || t->type != JSON_OBJECT) continue;
+        if (strcmp(json_get_string(t, "family", ""), family) == 0 &&
+            strcmp(json_get_string(t, "name", ""), name) == 0) {
+            return t;
+        }
+    }
+    return NULL;
+}
+
+static json_value_t *table_find_set(const json_value_t *table, const char *name) {
+    if (!table || table->type != JSON_OBJECT || !name) return NULL;
+    json_value_t *sets = json_object_get((json_value_t *)table, "sets");
+    if (!sets || sets->type != JSON_ARRAY) return NULL;
+    for (size_t i = 0; i < sets->data.array.count; i++) {
+        json_value_t *s = sets->data.array.items[i];
+        if (!s || s->type != JSON_OBJECT) continue;
+        if (strcmp(json_get_string(s, "name", ""), name) == 0) return s;
+    }
+    return NULL;
+}
+
+static int doc_set_definition(const json_value_t *set, const char **type,
+                              char *flags, size_t flags_cap, int *timeout) {
+    if (!set || set->type != JSON_OBJECT) return -1;
+    *type = json_get_string((json_value_t *)set, "type", "");
+    const char *f = json_get_string((json_value_t *)set, "flags", "");
+    if (nft_set_flags_normalize(f, flags, flags_cap) != 0) return -1;
+    json_value_t *tv = json_object_get((json_value_t *)set, "timeout");
+    int t = 0;
+    if (tv && tv->type != JSON_NULL &&
+        json_to_uint(tv, 1, NFT_SET_MAX_TIMEOUT, &t) != 0) {
+        return -1;
+    }
+    *timeout = t;
+    return 0;
+}
+
+/*
+ * Append a diff entry for one set. change is "added", "removed" or "updated".
+ * Returns 0 when appended, 1 when the set is unchanged and skipped, -1 error.
+ */
+static int append_set_diff(json_value_t *diffs, const char *family,
+                           const char *table, const char *name, const char *change,
+                           int definition_changed, const json_value_t *old_elements,
+                           const json_value_t *new_elements) {
+    char *script = NULL;
+    nft_elem_diff_t counts = {0};
+    if (nft_set_diff_script(family, table, name, old_elements, new_elements,
+                            &script, &counts) != 0) {
+        return -1;
+    }
+    if (strcmp(change, "updated") == 0 && !definition_changed &&
+        counts.added == 0 && counts.removed == 0 && counts.changed == 0) {
+        free(script);
+        return 1;
+    }
+    json_value_t *o = json_object();
+    if (!o) { free(script); return -1; }
+    json_object_set(o, "family", json_string(family));
+    json_object_set(o, "table", json_string(table));
+    json_object_set(o, "set", json_string(name));
+    json_object_set(o, "change", json_string(change));
+    json_object_set(o, "definition_changed", json_bool(definition_changed));
+    json_object_set(o, "added", json_number(counts.added));
+    json_object_set(o, "removed", json_number(counts.removed));
+    json_object_set(o, "changed", json_number(counts.changed));
+    json_object_set(o, "script", json_string(script));
+    free(script);
+    if (json_array_push(diffs, o) != 0) {
+        json_free(o);
+        return -1;
+    }
+    return 0;
+}
+
+static int diff_table_sets(json_value_t *diffs, json_value_t *old_table,
+                           json_value_t *new_table, const char *family,
+                           const char *table) {
+    json_value_t *old_sets = old_table ? json_object_get(old_table, "sets") : NULL;
+    json_value_t *new_sets = new_table ? json_object_get(new_table, "sets") : NULL;
+    if (old_sets && old_sets->type != JSON_ARRAY) return -1;
+    if (new_sets && new_sets->type != JSON_ARRAY) return -1;
+
+    for (size_t i = 0; old_sets && i < old_sets->data.array.count; i++) {
+        json_value_t *os = old_sets->data.array.items[i];
+        if (!os || os->type != JSON_OBJECT) return -1;
+        const char *name = json_get_string(os, "name", "");
+        if (!nft_set_name_is_valid(name)) return -1;
+        json_value_t *ns = table_find_set(new_table, name);
+        if (!ns) {
+            json_value_t *oe = json_object_get(os, "elements");
+            if (append_set_diff(diffs, family, table, name, "removed", 1, oe, NULL) < 0)
+                return -1;
+            continue;
+        }
+        const char *otype = NULL, *ntype = NULL;
+        char oflags[NFT_SET_MAX_FLAGS_LEN + 1] = "", nflags[NFT_SET_MAX_FLAGS_LEN + 1] = "";
+        int otimeout = 0, ntimeout = 0;
+        if (doc_set_definition(os, &otype, oflags, sizeof(oflags), &otimeout) != 0 ||
+            doc_set_definition(ns, &ntype, nflags, sizeof(nflags), &ntimeout) != 0) {
+            return -1;
+        }
+        int def_changed = strcmp(otype, ntype) != 0 || strcmp(oflags, nflags) != 0 ||
+                          otimeout != ntimeout;
+        json_value_t *oe = json_object_get(os, "elements");
+        json_value_t *ne = json_object_get(ns, "elements");
+        if (append_set_diff(diffs, family, table, name, "updated", def_changed, oe, ne) < 0)
+            return -1;
+    }
+
+    for (size_t i = 0; new_sets && i < new_sets->data.array.count; i++) {
+        json_value_t *ns = new_sets->data.array.items[i];
+        if (!ns || ns->type != JSON_OBJECT) return -1;
+        const char *name = json_get_string(ns, "name", "");
+        if (!nft_set_name_is_valid(name)) return -1;
+        if (table_find_set(old_table, name)) continue;
+        json_value_t *ne = json_object_get(ns, "elements");
+        if (append_set_diff(diffs, family, table, name, "added", 1, NULL, ne) < 0)
+            return -1;
+    }
+    return 0;
+}
+
+int nft_set_diff_documents(const json_value_t *old_doc,
+                           const json_value_t *new_doc,
+                           json_value_t **out_diffs) {
+    if (out_diffs) *out_diffs = NULL;
+    if (!out_diffs) return -1;
+    json_value_t *old_tables = NULL, *new_tables = NULL;
+    if (old_doc) {
+        if (old_doc->type != JSON_OBJECT) return -1;
+        old_tables = json_object_get((json_value_t *)old_doc, "tables");
+        if (old_tables && old_tables->type != JSON_ARRAY) return -1;
+    }
+    if (new_doc) {
+        if (new_doc->type != JSON_OBJECT) return -1;
+        new_tables = json_object_get((json_value_t *)new_doc, "tables");
+        if (new_tables && new_tables->type != JSON_ARRAY) return -1;
+    }
+
+    json_value_t *diffs = json_array();
+    if (!diffs) return -1;
+
+    for (size_t i = 0; old_tables && i < old_tables->data.array.count; i++) {
+        json_value_t *ot = old_tables->data.array.items[i];
+        if (!ot || ot->type != JSON_OBJECT) { json_free(diffs); return -1; }
+        const char *family = json_get_string(ot, "family", "");
+        const char *table = json_get_string(ot, "name", "");
+        if (!set_diff_family_valid(family) || !nft_name_is_valid(table) ||
+            diff_table_sets(diffs, ot, doc_find_table(new_doc, family, table),
+                            family, table) != 0) {
+            json_free(diffs);
+            return -1;
+        }
+    }
+    for (size_t i = 0; new_tables && i < new_tables->data.array.count; i++) {
+        json_value_t *nt = new_tables->data.array.items[i];
+        if (!nt || nt->type != JSON_OBJECT) { json_free(diffs); return -1; }
+        const char *family = json_get_string(nt, "family", "");
+        const char *table = json_get_string(nt, "name", "");
+        if (!set_diff_family_valid(family) || !nft_name_is_valid(table)) {
+            json_free(diffs);
+            return -1;
+        }
+        if (doc_find_table(old_doc, family, table)) continue;
+        if (diff_table_sets(diffs, NULL, nt, family, table) != 0) {
+            json_free(diffs);
+            return -1;
+        }
+    }
+
+    *out_diffs = diffs;
+    return 0;
+}

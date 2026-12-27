@@ -2,7 +2,9 @@
 #define _GNU_SOURCE
 #include "transfer.h"
 #include "ast.h"
+#include "sets.h"
 #include "approval.h"
+#include "nftmc_sha256.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,6 +59,34 @@ int transfer_validate_document(json_value_t *doc, char *err, size_t errcap) {
         const char *name = json_get_string(t, "name", "");
         if (!valid_family(family)) { snprintf(err, errcap, "tables[%zu]: invalid family", i); return -1; }
         if (!nft_name_is_valid(name)) { snprintf(err, errcap, "tables[%zu]: invalid name", i); return -1; }
+
+        json_value_t *sets = json_object_get(t, "sets");
+        if (sets && sets->type != JSON_ARRAY) {
+            snprintf(err, errcap, "tables[%zu].sets must be an array", i);
+            return -1;
+        }
+        for (size_t s = 0; sets && s < sets->data.array.count; s++) {
+            json_value_t *set = sets->data.array.items[s];
+            if (!set || set->type != JSON_OBJECT) {
+                snprintf(err, errcap, "tables[%zu].sets[%zu] must be an object", i, s);
+                return -1;
+            }
+            char serr[256] = "";
+            if (nft_set_validate_definition(set, NULL, NULL, 0, NULL,
+                                            serr, sizeof(serr)) != 0) {
+                snprintf(err, errcap, "tables[%zu].sets[%zu]: %.200s", i, s, serr);
+                return -1;
+            }
+            const char *sname = json_get_string(set, "name", "");
+            for (size_t prev = 0; prev < s; prev++) {
+                json_value_t *ps = sets->data.array.items[prev];
+                if (ps && ps->type == JSON_OBJECT &&
+                    strcmp(json_get_string(ps, "name", ""), sname) == 0) {
+                    snprintf(err, errcap, "tables[%zu].sets[%zu]: duplicate set name", i, s);
+                    return -1;
+                }
+            }
+        }
 
         json_value_t *chains = json_object_get(t, "chains");
         if (chains && chains->type != JSON_ARRAY) {
@@ -152,6 +182,57 @@ static json_value_t *export_rules(MYSQL *conn, int chain_id, int tenant_id) {
     return arr;
 }
 
+static json_value_t *export_sets(MYSQL *conn, int table_id, int tenant_id) {
+    json_value_t *arr = json_array();
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT s.id,s.name,s.type,s.flags,s.timeout_secs,s.revision FROM nft_sets s "
+        "JOIN nft_tables t ON t.id=s.table_id "
+        "WHERE s.table_id=? AND t.tenant_id=? ORDER BY s.name ASC, s.id ASC");
+    json_value_t *rows = NULL;
+    if (!stmt || db_stmt_query(stmt, &rows, 1, &table_id, 1, &tenant_id) != 0 ||
+        !rows || rows->type != JSON_ARRAY) {
+        if (stmt) db_stmt_close(stmt);
+        json_free(rows);
+        return arr;
+    }
+    db_stmt_close(stmt);
+    for (size_t i = 0; i < rows->data.array.count; i++) {
+        json_value_t *row = rows->data.array.items[i];
+        int set_id = atoi(json_get_string(row, "id", "0"));
+        json_value_t *obj = json_object();
+        json_object_set(obj, "name", json_string(json_get_string(row, "name", "")));
+        json_object_set(obj, "type", json_string(json_get_string(row, "type", "")));
+        json_object_set(obj, "flags", json_string(json_get_string(row, "flags", "")));
+        const char *tv = json_get_string(row, "timeout_secs", NULL);
+        json_object_set(obj, "timeout", tv ? json_number(atoi(tv)) : json_null());
+        json_object_set(obj, "revision", json_number(atoi(json_get_string(row, "revision", "1"))));
+
+        json_value_t *elems = json_array();
+        MYSQL_STMT *estmt = db_prepare(conn,
+            "SELECT elem_value,timeout_secs FROM nft_set_elements "
+            "WHERE set_id=? ORDER BY elem_value ASC, id ASC");
+        json_value_t *erows = NULL;
+        if (estmt && db_stmt_query(estmt, &erows, 1, &set_id) == 0 &&
+            erows && erows->type == JSON_ARRAY) {
+            for (size_t j = 0; j < erows->data.array.count; j++) {
+                json_value_t *er = erows->data.array.items[j];
+                json_value_t *eo = json_object();
+                json_object_set(eo, "value",
+                                json_string(json_get_string(er, "elem_value", "")));
+                const char *et = json_get_string(er, "timeout_secs", NULL);
+                json_object_set(eo, "timeout", et ? json_number(atoi(et)) : json_null());
+                json_array_push(elems, eo);
+            }
+        }
+        if (estmt) db_stmt_close(estmt);
+        json_free(erows);
+        json_object_set(obj, "elements", elems);
+        json_array_push(arr, obj);
+    }
+    json_free(rows);
+    return arr;
+}
+
 static json_value_t *export_chains(MYSQL *conn, int table_id, int tenant_id) {
     json_value_t *arr = json_array();
     MYSQL_STMT *stmt = db_prepare(conn,
@@ -181,29 +262,20 @@ static json_value_t *export_chains(MYSQL *conn, int table_id, int tenant_id) {
     return arr;
 }
 
-static int handle_export(http_request_t *req, http_response_t *res, void *ud) {
-    db_pool_t *pool = ud;
-    int tenant_id = req->session ? atoi(json_get_string(req->session, "tenant_id", "1")) : 1;
-
-    const char *format = http_get_query_param(req->query, "format");
-    if (format && strcmp(format, "nft") == 0) {
-        char *script = nft_generate_from_db(pool, tenant_id);
-        if (!script) return http_response_text(res, 500, "Config generation failed");
-        int rc = http_response_text(res, 200, script);
-        free(script);
-        return rc;
-    }
-
+int transfer_export_tenant(db_pool_t *pool, int tenant_id, json_value_t **doc_out) {
+    if (doc_out) *doc_out = NULL;
+    if (!pool || !doc_out) return -1;
     MYSQL *conn = db_pool_acquire(pool);
-    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    if (!conn) return -1;
     MYSQL_STMT *stmt = db_prepare(conn,
         "SELECT id,family,name FROM nft_tables WHERE tenant_id=? ORDER BY id");
     json_value_t *rows = NULL;
-    if (!stmt || db_stmt_query(stmt, &rows, 1, &tenant_id) != 0 || !rows) {
+    if (!stmt || db_stmt_query(stmt, &rows, 1, &tenant_id) != 0 ||
+        !rows || rows->type != JSON_ARRAY) {
         if (stmt) db_stmt_close(stmt);
         json_free(rows);
         db_pool_release(pool, conn);
-        return http_response_text(res, 500, "DB query failed");
+        return -1;
     }
     db_stmt_close(stmt);
 
@@ -217,12 +289,33 @@ static int handle_export(http_request_t *req, http_response_t *res, void *ud) {
         json_value_t *obj = json_object();
         json_object_set(obj, "family", json_string(json_get_string(row, "family", "inet")));
         json_object_set(obj, "name", json_string(json_get_string(row, "name", "")));
+        json_object_set(obj, "sets", export_sets(conn, table_id, tenant_id));
         json_object_set(obj, "chains", export_chains(conn, table_id, tenant_id));
         json_array_push(tables, obj);
     }
     json_free(rows);
     db_pool_release(pool, conn);
     json_object_set(doc, "tables", tables);
+    *doc_out = doc;
+    return 0;
+}
+
+static int handle_export(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    int tenant_id = req->session ? atoi(json_get_string(req->session, "tenant_id", "1")) : 1;
+
+    const char *format = http_get_query_param(req->query, "format");
+    if (format && strcmp(format, "nft") == 0) {
+        char *script = nft_generate_from_db(pool, tenant_id);
+        if (!script) return http_response_text(res, 500, "Config generation failed");
+        int rc = http_response_text(res, 200, script);
+        free(script);
+        return rc;
+    }
+
+    json_value_t *doc = NULL;
+    if (transfer_export_tenant(pool, tenant_id, &doc) != 0)
+        return http_response_text(res, 500, "DB query failed");
     return http_response_json(res, 200, doc);
 }
 
@@ -315,29 +408,154 @@ static int import_rules(MYSQL *conn, int chain_id, json_value_t *rules, int *cou
     return 0;
 }
 
-static int handle_import(http_request_t *req, http_response_t *res, void *ud) {
-    db_pool_t *pool = ud;
-    if (!req->json) return http_response_text(res, 400, "Invalid JSON");
-    char err[256];
-    if (transfer_validate_document(req->json, err, sizeof(err)) != 0) {
-        return http_response_text(res, 400, err);
+static int import_sets(MYSQL *conn, int table_id, json_value_t *sets,
+                       int created_by, int *count, char *err, size_t errcap) {
+    for (size_t i = 0; sets && i < sets->data.array.count; i++) {
+        json_value_t *set = sets->data.array.items[i];
+        char serr[256] = "";
+        char flags[NFT_SET_MAX_FLAGS_LEN + 1] = "";
+        int timeout = 0;
+        json_value_t *norm_elems = NULL;
+        if (nft_set_validate_definition(set, &norm_elems, flags, sizeof(flags),
+                                        &timeout, serr, sizeof(serr)) != 0) {
+            snprintf(err, errcap, "set %zu: %.200s", i, serr);
+            json_free(norm_elems);
+            return -1;
+        }
+        const char *name = json_get_string(set, "name", "");
+        const char *type = json_get_string(set, "type", "");
+        char *flags_p = flags;
+
+        MYSQL_STMT *sel = db_prepare(conn,
+            "SELECT id,revision FROM nft_sets WHERE table_id=? AND name=?");
+        json_value_t *row = NULL;
+        int set_id = 0, rev = 0;
+        if (sel && db_stmt_query_single(sel, &row, 1, &table_id, 2, &name) == 0 &&
+            row && row->type == JSON_OBJECT) {
+            set_id = atoi(json_get_string(row, "id", "0"));
+            rev = atoi(json_get_string(row, "revision", "1"));
+        }
+        if (sel) db_stmt_close(sel);
+        json_free(row);
+
+        int new_rev = 0;
+        if (set_id > 0) {
+            new_rev = rev + 1;
+            MYSQL_STMT *upd = db_prepare(conn,
+                "UPDATE nft_sets SET type=?,flags=?,timeout_secs=?,revision=?,"
+                "render_error=NULL WHERE id=?");
+            int rc = -1;
+            if (upd) {
+                if (timeout > 0)
+                    rc = db_stmt_exec(upd, 2, &type, 2, &flags_p, 1, &timeout,
+                                      1, &new_rev, 1, &set_id);
+                else
+                    rc = db_stmt_exec(upd, 2, &type, 2, &flags_p, 0,
+                                      1, &new_rev, 1, &set_id);
+                db_stmt_close(upd);
+            }
+            if (rc != 0) { json_free(norm_elems); return -1; }
+            MYSQL_STMT *del = db_prepare(conn, "DELETE FROM nft_set_elements WHERE set_id=?");
+            int drc = -1;
+            if (del) { drc = db_stmt_exec(del, 1, &set_id); db_stmt_close(del); }
+            if (drc != 0) { json_free(norm_elems); return -1; }
+        } else {
+            new_rev = 1;
+            MYSQL_STMT *ins = db_prepare(conn,
+                "INSERT INTO nft_sets (table_id,name,type,flags,timeout_secs,revision) "
+                "VALUES (?,?,?,?,?,?)");
+            int rc = -1;
+            if (ins) {
+                if (timeout > 0)
+                    rc = db_stmt_exec(ins, 1, &table_id, 2, &name, 2, &type,
+                                      2, &flags_p, 1, &timeout, 1, &new_rev);
+                else
+                    rc = db_stmt_exec(ins, 1, &table_id, 2, &name, 2, &type,
+                                      2, &flags_p, 0, 1, &new_rev);
+                if (rc == 0) set_id = (int)mysql_stmt_insert_id(ins);
+                db_stmt_close(ins);
+            }
+            if (rc != 0 || set_id <= 0) { json_free(norm_elems); return -1; }
+        }
+
+        for (size_t e = 0; norm_elems && e < norm_elems->data.array.count; e++) {
+            json_value_t *eo = norm_elems->data.array.items[e];
+            const char *value = json_get_string(eo, "value", "");
+            int etimeout = (int)json_get_number(eo, "timeout", 0);
+            MYSQL_STMT *eins = db_prepare(conn,
+                "INSERT INTO nft_set_elements (set_id,elem_value,timeout_secs) "
+                "VALUES (?,?,?)");
+            int erc = -1;
+            if (eins) {
+                if (etimeout > 0)
+                    erc = db_stmt_exec(eins, 1, &set_id, 2, &value, 1, &etimeout);
+                else
+                    erc = db_stmt_exec(eins, 1, &set_id, 2, &value, 0);
+                db_stmt_close(eins);
+            }
+            if (erc != 0) { json_free(norm_elems); return -1; }
+        }
+
+        /* Immutable revision snapshot with checksum. */
+        json_value_t *snap = json_object();
+        json_object_set(snap, "name", json_string(name));
+        json_object_set(snap, "type", json_string(type));
+        json_object_set(snap, "flags", json_string(flags));
+        json_object_set(snap, "timeout", timeout > 0 ? json_number(timeout) : json_null());
+        json_object_set(snap, "elements", norm_elems);
+        norm_elems = NULL;
+        char *snap_text = json_stringify(snap, 0);
+        json_free(snap);
+        if (!snap_text) { return -1; }
+        char checksum[65] = "";
+        if (nftmc_sha256_hex(snap_text, strlen(snap_text), checksum, sizeof(checksum)) != 0) {
+            free(snap_text);
+            return -1;
+        }
+        char *checksum_p = checksum;
+        MYSQL_STMT *rins = db_prepare(conn,
+            "INSERT INTO nft_set_revisions (set_id,revision,snapshot,checksum,created_by) "
+            "VALUES (?,?,?,?,?)");
+        int rrc = -1;
+        if (rins) {
+            if (created_by > 0)
+                rrc = db_stmt_exec(rins, 1, &set_id, 1, &new_rev, 2, &snap_text,
+                                   2, &checksum_p, 1, &created_by);
+            else
+                rrc = db_stmt_exec(rins, 1, &set_id, 1, &new_rev, 2, &snap_text,
+                                   2, &checksum_p, 0);
+            db_stmt_close(rins);
+        }
+        free(snap_text);
+        if (rrc != 0) return -1;
+        if (count) (*count)++;
     }
-    int replace = json_get_bool(req->json, "replace", 0);
-    /* Two-person approval: an import (especially with replace=true) can wipe
-       or overwrite the tenant's entire ruleset, so it is gateable like
-       apply/restore. */
-    if (approval_require(req, res, pool, "firewall.import", "firewall", "0", 0,
-                         req->body ? req->body : "{}") != 0) return 0;
-    int tenant_id = req->session ? atoi(json_get_string(req->session, "tenant_id", "1")) : 1;
+    return 0;
+}
+
+int transfer_import_tenant(db_pool_t *pool, int tenant_id, json_value_t *doc,
+                           int replace, int created_by,
+                           int *ntables_out, int *nchains_out, int *nrules_out,
+                           int *nsets_out, char *err, size_t errcap) {
+    if (err && errcap) err[0] = '\0';
+    if (ntables_out) *ntables_out = 0;
+    if (nchains_out) *nchains_out = 0;
+    if (nrules_out) *nrules_out = 0;
+    if (nsets_out) *nsets_out = 0;
+    if (transfer_validate_document(doc, err, errcap) != 0) return -1;
 
     MYSQL *conn = db_pool_acquire(pool);
-    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    if (!conn) {
+        if (err && errcap) snprintf(err, errcap, "DB unavailable");
+        return -1;
+    }
     if (db_begin(conn) != 0) {
         db_pool_release(pool, conn);
-        return http_response_text(res, 500, "Cannot start transaction");
+        if (err && errcap) snprintf(err, errcap, "Cannot start transaction");
+        return -1;
     }
 
-    int ntables = 0, nchains = 0, nrules = 0;
+    int ntables = 0, nchains = 0, nrules = 0, nsets = 0;
     int ok = 1;
     if (replace) {
         MYSQL_STMT *del = db_prepare(conn, "DELETE FROM nft_tables WHERE tenant_id=?");
@@ -345,7 +563,7 @@ static int handle_import(http_request_t *req, http_response_t *res, void *ud) {
         if (del) db_stmt_close(del);
     }
 
-    json_value_t *tables = json_object_get(req->json, "tables");
+    json_value_t *tables = json_object_get(doc, "tables");
     for (size_t i = 0; ok && i < tables->data.array.count; i++) {
         json_value_t *t = tables->data.array.items[i];
         const char *family = json_get_string(t, "family", "inet");
@@ -353,6 +571,13 @@ static int handle_import(http_request_t *req, http_response_t *res, void *ud) {
         int table_id = 0;
         if (find_or_create_table(conn, tenant_id, family, name, &table_id) != 0) { ok = 0; break; }
         ntables++;
+
+        json_value_t *sets = json_object_get(t, "sets");
+        if (sets && import_sets(conn, table_id, sets, created_by, &nsets,
+                                err, errcap) != 0) {
+            ok = 0;
+            break;
+        }
 
         json_value_t *chains = json_object_get(t, "chains");
         for (size_t c = 0; ok && chains && c < chains->data.array.count; c++) {
@@ -367,17 +592,49 @@ static int handle_import(http_request_t *req, http_response_t *res, void *ud) {
 
     if (ok && db_commit(conn) == 0) {
         db_pool_release(pool, conn);
-        json_value_t *obj = json_object();
-        json_object_set(obj, "success", json_bool(1));
-        json_object_set(obj, "replaced", json_bool(replace));
-        json_object_set(obj, "tables", json_number(ntables));
-        json_object_set(obj, "chains", json_number(nchains));
-        json_object_set(obj, "rules", json_number(nrules));
-        return http_response_json(res, 200, obj);
+        if (ntables_out) *ntables_out = ntables;
+        if (nchains_out) *nchains_out = nchains;
+        if (nrules_out) *nrules_out = nrules;
+        if (nsets_out) *nsets_out = nsets;
+        return 0;
     }
     db_rollback(conn);
     db_pool_release(pool, conn);
-    return http_response_text(res, 500, "Import failed, transaction rolled back");
+    if (err && errcap && !err[0])
+        snprintf(err, errcap, "Import failed, transaction rolled back");
+    return -1;
+}
+
+static int handle_import(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    if (!req->json) return http_response_text(res, 400, "Invalid JSON");
+    char err[256];
+    if (transfer_validate_document(req->json, err, sizeof(err)) != 0) {
+        return http_response_text(res, 400, err);
+    }
+    int replace = json_get_bool(req->json, "replace", 0);
+    /* Two-person approval: an import (especially with replace=true) can wipe
+       or overwrite the tenant's entire ruleset, so it is gateable like
+       apply/restore. */
+    if (approval_require(req, res, pool, "firewall.import", "firewall", "0", 0,
+                         req->body ? req->body : "{}") != 0) return 0;
+    int tenant_id = req->session ? atoi(json_get_string(req->session, "tenant_id", "1")) : 1;
+    int uid = req->session ? atoi(json_get_string(req->session, "user_id", "0")) : 0;
+
+    int ntables = 0, nchains = 0, nrules = 0, nsets = 0;
+    if (transfer_import_tenant(pool, tenant_id, req->json, replace, uid,
+                               &ntables, &nchains, &nrules, &nsets,
+                               err, sizeof(err)) != 0) {
+        return http_response_text(res, 500, err[0] ? err : "Import failed, transaction rolled back");
+    }
+    json_value_t *obj = json_object();
+    json_object_set(obj, "success", json_bool(1));
+    json_object_set(obj, "replaced", json_bool(replace));
+    json_object_set(obj, "tables", json_number(ntables));
+    json_object_set(obj, "chains", json_number(nchains));
+    json_object_set(obj, "rules", json_number(nrules));
+    json_object_set(obj, "sets", json_number(nsets));
+    return http_response_json(res, 200, obj);
 }
 
 int firewall_register_transfer_routes(http_server_t *srv, db_pool_t *pool) {

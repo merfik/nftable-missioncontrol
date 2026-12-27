@@ -27,6 +27,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and per-element `timeout` clauses. Golden tests cover `ipv4_addr`,
   `ipv6_addr`, `inet_service` (interval + timeout), `inet_proto`, `ether_addr`
   and empty sets.
+- Named set apply, reconciliation and rollback: `generate_ruleset` loads sets
+  and elements per table into the rendered ruleset (sets before chains), and
+  attributes `nft -c -f` failures to `nft_sets.render_error` via line mapping.
+  Incremental element diffs (`add element` / `delete element` replace scripts)
+  are computed against the most recent apply snapshot and returned from
+  `/api/v1/firewall/apply`; dry-run additionally returns the rendered script.
+  Successful applies record checksummed `firewall_apply_history` snapshots
+  (`GET /apply-history`), and `POST /rollback` restores a snapshot (or the
+  previous one) atomically, reverting both database and live ruleset if
+  validation/apply fails. Export/import documents now include named sets and
+  elements, importing sets as immutable `nft_set_revisions` snapshots.
 
 ## [0.8.1] - 2026-12-26
 

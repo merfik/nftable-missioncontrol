@@ -75,4 +75,39 @@ int nft_set_diff_elements(const json_value_t *old_elements,
                           const json_value_t *new_elements,
                           nft_elem_diff_t *out);
 
+/*
+ * Build incremental nft commands reconciling one set's elements from
+ * old_elements to new_elements:
+ *   delete element <family> <table> <set> { <value> }
+ *   add element <family> <table> <set> { <value> [timeout <secs>s] }
+ * Added values emit add, removed values emit delete, and timeout changes emit
+ * a delete followed by an add (replace). Commands are ordered deterministically
+ * by value. On success *script_out receives a malloc'd string (empty when
+ * there are no changes) and *out (optional) receives the counts. Returns 0 on
+ * success, -1 on invalid input or allocation failure.
+ */
+int nft_set_diff_script(const char *family, const char *table, const char *name,
+                        const json_value_t *old_elements,
+                        const json_value_t *new_elements,
+                        char **script_out, nft_elem_diff_t *out);
+
+/*
+ * Compare named sets in two firewall export documents (version 1, as produced
+ * by transfer_export_tenant()). NULL or missing tables are treated as an
+ * empty configuration. *out_diffs receives a new JSON array with one entry
+ * per added, removed or changed set:
+ *   {"family":"inet","table":"filter","set":"blocked4",
+ *    "change":"added"|"removed"|"updated",
+ *    "definition_changed":false,
+ *    "added":1,"removed":0,"changed":0,
+ *    "script":"add element inet filter blocked4 { 10.0.0.2 }\n"}
+ * Sets whose definition and elements are unchanged are omitted. The script
+ * field is the incremental element reconciliation script (empty when only
+ * the definition changed). Returns 0 on success, -1 on malformed input or
+ * allocation failure.
+ */
+int nft_set_diff_documents(const json_value_t *old_doc,
+                           const json_value_t *new_doc,
+                           json_value_t **out_diffs);
+
 #endif
