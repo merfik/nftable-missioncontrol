@@ -1,0 +1,393 @@
+/* SPDX-License-Identifier: MIT */
+/* Unit tests for named set validation, normalization, diffing and @set refs. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "ast.h"
+#include "sets.h"
+#include "nftmc_json.h"
+
+static int failures = 0;
+static int checks = 0;
+
+static void check(int cond, const char *what) {
+    checks++;
+    if (!cond) {
+        printf("FAIL: %s\n", what);
+        failures++;
+    }
+}
+
+static void expect_elem(const char *type, int interval, const char *in,
+                        const char *expected) {
+    char out[128];
+    int rc = nft_set_element_normalize(type, interval, in, out, sizeof(out));
+    checks++;
+    if (rc != 0) {
+        printf("FAIL: normalize %s %s (%s): rc=%d\n", type, in,
+               interval ? "interval" : "plain", rc);
+        failures++;
+    } else if (strcmp(out, expected) != 0) {
+        printf("FAIL: normalize %s %s: expected '%s', got '%s'\n",
+               type, in, expected, out);
+        failures++;
+    }
+}
+
+static void expect_elem_bad(const char *type, int interval, const char *in) {
+    char out[128];
+    int rc = nft_set_element_normalize(type, interval, in, out, sizeof(out));
+    checks++;
+    if (rc == 0) {
+        printf("FAIL: expected %s '%s' to be rejected, got '%s'\n", type, in, out);
+        failures++;
+    }
+}
+
+static void expect_flags(const char *in, const char *expected) {
+    char out[64];
+    int rc = nft_set_flags_normalize(in, out, sizeof(out));
+    checks++;
+    if (rc != 0 || strcmp(out, expected) != 0) {
+        printf("FAIL: flags '%s': rc=%d got '%s', expected '%s'\n",
+               in, rc, out, expected);
+        failures++;
+    }
+}
+
+static void expect_flags_bad(const char *in) {
+    char out[64];
+    checks++;
+    if (nft_set_flags_normalize(in, out, sizeof(out)) == 0) {
+        printf("FAIL: expected flags '%s' to be rejected, got '%s'\n", in, out);
+        failures++;
+    }
+}
+
+static void expect_def(const char *json, int expect_rc, const char *flags,
+                       int timeout, const char *elements_json) {
+    char *perr = NULL;
+    json_value_t *def = json_parse(json, strlen(json), &perr);
+    free(perr);
+    checks++;
+    if (!def) {
+        printf("FAIL: cannot parse %s\n", json);
+        failures++;
+        return;
+    }
+    json_value_t *elems = NULL;
+    char flags_out[64] = "";
+    int timeout_out = -1;
+    char err[256] = "";
+    int rc = nft_set_validate_definition(def, &elems, flags_out, sizeof(flags_out),
+                                         &timeout_out, err, sizeof(err));
+    if (rc != expect_rc) {
+        printf("FAIL: definition %s: rc=%d expected %d (%s)\n",
+               json, rc, expect_rc, err);
+        failures++;
+    } else if (rc == 0) {
+        if (strcmp(flags_out, flags) != 0) {
+            printf("FAIL: definition %s: flags '%s' expected '%s'\n",
+                   json, flags_out, flags);
+            failures++;
+        }
+        if (timeout_out != timeout) {
+            printf("FAIL: definition %s: timeout %d expected %d\n",
+                   json, timeout_out, timeout);
+            failures++;
+        }
+        if (elements_json) {
+            char *got = elems ? json_stringify(elems, 0) : NULL;
+            if (!got || strcmp(got, elements_json) != 0) {
+                printf("FAIL: definition %s:\n  expected elements %s\n  got                %s\n",
+                       json, elements_json, got ? got : "(null)");
+                failures++;
+            }
+            free(got);
+        }
+    }
+    json_free(elems);
+    json_free(def);
+}
+
+static void expect_rule(const char *json, int expect_rc, const char *expected) {
+    char out[512] = "";
+    int rc = ast_render_rule_json(json, out, sizeof(out));
+    checks++;
+    if (rc != expect_rc) {
+        printf("FAIL: rule %s: rc=%d expected %d (%s)\n", json, rc, expect_rc, out);
+        failures++;
+    } else if (expect_rc == AST_OK && strcmp(out, expected) != 0) {
+        printf("FAIL: rule %s\n  expected %s\n  got      %s\n", json, expected, out);
+        failures++;
+    }
+}
+
+static void expect_diff(const char *old_json, const char *new_json,
+                        int added, int removed, int changed) {
+    char *perr = NULL;
+    json_value_t *o = old_json ? json_parse(old_json, strlen(old_json), &perr) : json_null();
+    free(perr);
+    perr = NULL;
+    json_value_t *n = new_json ? json_parse(new_json, strlen(new_json), &perr) : json_null();
+    free(perr);
+    nft_elem_diff_t d;
+    int rc = nft_set_diff_elements(o, n, &d);
+    checks++;
+    if (!o || !n || rc != 0 || d.added != added || d.removed != removed ||
+        d.changed != changed) {
+        printf("FAIL: diff %s -> %s: rc=%d got +%d -%d ~%d, expected +%d -%d ~%d\n",
+               old_json, new_json, rc, d.added, d.removed, d.changed,
+               added, removed, changed);
+        failures++;
+    }
+    json_free(o);
+    json_free(n);
+}
+
+int main(void) {
+    /* ---- set types ---- */
+    check(nft_set_type_is_valid("ipv4_addr"), "type ipv4_addr");
+    check(nft_set_type_is_valid("ipv6_addr"), "type ipv6_addr");
+    check(nft_set_type_is_valid("inet_service"), "type inet_service");
+    check(nft_set_type_is_valid("inet_proto"), "type inet_proto");
+    check(nft_set_type_is_valid("ether_addr"), "type ether_addr");
+    check(!nft_set_type_is_valid("ipv4_addr; flush"), "type injection");
+    check(!nft_set_type_is_valid(""), "type empty");
+    check(!nft_set_type_is_valid(NULL), "type NULL");
+
+    /* ---- set names ---- */
+    check(nft_set_name_is_valid("blocked4"), "name plain");
+    check(nft_set_name_is_valid("allow_http.80-x"), "name punctuation");
+    check(!nft_set_name_is_valid("bad name"), "name space");
+    check(!nft_set_name_is_valid("bad;name"), "name semicolon");
+    check(!nft_set_name_is_valid("set"), "name reserved set");
+    check(!nft_set_name_is_valid("interval"), "name reserved interval");
+    check(!nft_set_name_is_valid("table"), "name reserved table");
+    check(!nft_set_name_is_valid(""), "name empty");
+    check(!nft_set_name_is_valid(NULL), "name NULL");
+    {
+        char longname[80];
+        memset(longname, 'a', sizeof(longname));
+        longname[64] = '\0';
+        check(!nft_set_name_is_valid(longname), "name too long");
+        longname[63] = '\0';
+        check(nft_set_name_is_valid(longname), "name max length");
+    }
+
+    /* ---- flags ---- */
+    expect_flags("", "");
+    expect_flags(NULL, "");
+    expect_flags("interval", "interval");
+    expect_flags("timeout", "timeout");
+    expect_flags("timeout,interval", "interval,timeout");
+    expect_flags("interval, timeout", "interval,timeout");
+    expect_flags("interval,interval", "interval");
+    expect_flags_bad("constant");
+    expect_flags_bad("interval,constant");
+    expect_flags_bad("dynamic");
+    check(nft_set_flags_has("interval,timeout", "timeout"), "flags has timeout");
+    check(nft_set_flags_has("interval", "interval"), "flags has interval");
+    check(!nft_set_flags_has("interval", "timeout"), "flags lacks timeout");
+    check(!nft_set_flags_has("", "interval"), "flags empty lacks interval");
+
+    /* ---- timeouts ---- */
+    check(nft_set_timeout_is_valid(1), "timeout min");
+    check(nft_set_timeout_is_valid(NFT_SET_MAX_TIMEOUT), "timeout max");
+    check(!nft_set_timeout_is_valid(0), "timeout zero");
+    check(!nft_set_timeout_is_valid(-5), "timeout negative");
+    check(!nft_set_timeout_is_valid(NFT_SET_MAX_TIMEOUT + 1), "timeout over max");
+
+    /* ---- IPv4 elements ---- */
+    expect_elem("ipv4_addr", 0, "10.0.0.1", "10.0.0.1");
+    expect_elem("ipv4_addr", 0, " 10.0.0.1 ", "10.0.0.1");
+    expect_elem("ipv4_addr", 1, "10.0.0.77/24", "10.0.0.0/24");
+    expect_elem("ipv4_addr", 1, "0.0.0.0/0", "0.0.0.0/0");
+    expect_elem("ipv4_addr", 1, "10.0.0.9/32", "10.0.0.9/32");
+    expect_elem("ipv4_addr", 1, "10.0.0.2-10.0.0.10", "10.0.0.2-10.0.0.10");
+    expect_elem("ipv4_addr", 1, "10.0.0.5-10.0.0.5", "10.0.0.5-10.0.0.5");
+    expect_elem_bad("ipv4_addr", 0, "10.0.0.0/24");
+    expect_elem_bad("ipv4_addr", 0, "10.0.0.1-10.0.0.5");
+    expect_elem_bad("ipv4_addr", 1, "10.0.0.1/33");
+    expect_elem_bad("ipv4_addr", 1, "10.0.0.1/-1");
+    expect_elem_bad("ipv4_addr", 1, "10.0.0.1/24/24");
+    expect_elem_bad("ipv4_addr", 1, "10.0.0.10-10.0.0.2");
+    expect_elem_bad("ipv4_addr", 1, "10.0.0.1/24-10.0.0.5");
+    expect_elem_bad("ipv4_addr", 0, "256.0.0.1");
+    expect_elem_bad("ipv4_addr", 0, "10.0.0");
+    expect_elem_bad("ipv4_addr", 0, "10.0.0.1; flush ruleset");
+    expect_elem_bad("ipv4_addr", 0, "10.0.0.1\nflush ruleset");
+    expect_elem_bad("ipv4_addr", 0, "10.0.0.1 timeout 5m");
+    expect_elem_bad("ipv4_addr", 0, "");
+    expect_elem_bad("ipv4_addr", 0, NULL);
+    expect_elem_bad("bogus", 0, "10.0.0.1");
+
+    /* ---- IPv6 elements ---- */
+    expect_elem("ipv6_addr", 0, "2001:DB8::1", "2001:db8::1");
+    expect_elem("ipv6_addr", 0, "::1", "::1");
+    expect_elem("ipv6_addr", 1, "2001:db8:0:0:1234::/64", "2001:db8::/64");
+    expect_elem("ipv6_addr", 1, "::/0", "::/0");
+    expect_elem("ipv6_addr", 1, "2001:db8::1-2001:db8::ff", "2001:db8::1-2001:db8::ff");
+    expect_elem_bad("ipv6_addr", 0, "2001:db8::/64");
+    expect_elem_bad("ipv6_addr", 0, "2001:db8::1-2001:db8::ff");
+    expect_elem_bad("ipv6_addr", 1, "2001:db8::/129");
+    expect_elem_bad("ipv6_addr", 1, "2001:db8::ff-2001:db8::1");
+    expect_elem_bad("ipv6_addr", 0, "2001:db8:::1");
+    expect_elem_bad("ipv6_addr", 0, "2001:db8::1; drop");
+    expect_elem_bad("ipv6_addr", 0, "not-an-address");
+
+    /* ---- inet_service elements ---- */
+    expect_elem("inet_service", 0, "22", "22");
+    expect_elem("inet_service", 0, " 00443 ", "443");
+    expect_elem("inet_service", 0, "0", "0");
+    expect_elem("inet_service", 0, "65535", "65535");
+    expect_elem("inet_service", 1, "1000-2000", "1000-2000");
+    expect_elem_bad("inet_service", 0, "1000-2000");
+    expect_elem_bad("inet_service", 0, "65536");
+    expect_elem_bad("inet_service", 0, "http");
+    expect_elem_bad("inet_service", 0, "-1");
+    expect_elem_bad("inet_service", 0, "80,443");
+    expect_elem_bad("inet_service", 1, "2000-1000");
+    expect_elem_bad("inet_service", 1, "1-2-3");
+    expect_elem_bad("inet_service", 0, "");
+    {
+        char longnum[160];
+        memset(longnum, '9', sizeof(longnum) - 1);
+        longnum[sizeof(longnum) - 1] = '\0';
+        expect_elem_bad("inet_service", 0, longnum);
+    }
+
+    /* ---- inet_proto elements ---- */
+    expect_elem("inet_proto", 0, "tcp", "tcp");
+    expect_elem("inet_proto", 0, "TCP", "tcp");
+    expect_elem("inet_proto", 0, "udp", "udp");
+    expect_elem("inet_proto", 0, "icmpv6", "icmpv6");
+    expect_elem("inet_proto", 0, "6", "6");
+    expect_elem("inet_proto", 0, "255", "255");
+    expect_elem_bad("inet_proto", 0, "256");
+    expect_elem_bad("inet_proto", 0, "bogus");
+    expect_elem_bad("inet_proto", 0, "tcp; drop");
+    expect_elem_bad("inet_proto", 0, "");
+
+    /* ---- ether_addr elements ---- */
+    expect_elem("ether_addr", 0, "00:11:22:33:44:AA", "00:11:22:33:44:aa");
+    expect_elem_bad("ether_addr", 0, "00:11:22:33:44");
+    expect_elem_bad("ether_addr", 0, "00:11:22:33:44:55:66");
+    expect_elem_bad("ether_addr", 0, "00-11-22-33-44-55");
+    expect_elem_bad("ether_addr", 0, "gg:11:22:33:44:55");
+    expect_elem_bad("ether_addr", 0, "00:11:22:33:44:55; drop");
+
+    /* ---- definitions ---- */
+    expect_def("{\"name\":\"blocked4\",\"type\":\"ipv4_addr\",\"flags\":[\"interval\"],"
+               "\"elements\":[{\"value\":\"10.0.0.1/24\"},{\"value\":\"10.0.1.1\"}]}",
+               0, "interval", 0,
+               "[{\"value\":\"10.0.0.0/24\",\"timeout\":null},{\"value\":\"10.0.1.1\",\"timeout\":null}]");
+    expect_def("{\"name\":\"temp\",\"type\":\"ipv4_addr\",\"flags\":\"timeout\","
+               "\"timeout\":3600,\"elements\":[{\"value\":\"10.0.0.2\",\"timeout\":300},"
+               "{\"value\":\"10.0.0.1\"}]}",
+               0, "timeout", 3600,
+               "[{\"value\":\"10.0.0.1\",\"timeout\":null},{\"value\":\"10.0.0.2\",\"timeout\":300}]");
+    expect_def("{\"name\":\"empty\",\"type\":\"ipv6_addr\"}", 0, "", 0, "[]");
+    expect_def("{\"name\":\"empty2\",\"type\":\"ipv6_addr\",\"elements\":[]}", 0, "", 0, "[]");
+
+    /* invalid definitions */
+    const char *bad_defs[] = {
+        "[]",
+        "{}",
+        "{\"name\":\"set\",\"type\":\"ipv4_addr\"}",
+        "{\"name\":\"bad name\",\"type\":\"ipv4_addr\"}",
+        "{\"name\":\"ok\",\"type\":\"bogus\"}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\",\"flags\":\"constant\"}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\",\"flags\":[1]}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\",\"flags\":{}}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\",\"timeout\":0}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\",\"timeout\":99999999}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\",\"timeout\":\"1h\"}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\",\"timeout\":1.5}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\",\"elements\":{}}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\",\"elements\":[1]}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\",\"elements\":[{}]}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\",\"elements\":[{\"value\":\"10.0.0.1/24\"}]}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\",\"flags\":[\"interval\"],"
+            "\"elements\":[{\"value\":\"10.0.0.0/24\"},{\"value\":\"10.0.0.0/24\"}]}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\",\"flags\":[\"interval\"],"
+            "\"elements\":[{\"value\":\"10.0.0.1/24\"},{\"value\":\"10.0.0.0/24\"}]}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\","
+            "\"elements\":[{\"value\":\"10.0.0.1\",\"timeout\":60}]}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\",\"flags\":[\"timeout\"],"
+            "\"elements\":[{\"value\":\"10.0.0.1\",\"timeout\":0}]}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\",\"flags\":[\"timeout\"],"
+            "\"elements\":[{\"value\":\"10.0.0.1\",\"timeout\":\"60\"}]}",
+        "{\"name\":\"ok\",\"type\":\"ipv4_addr\","
+            "\"elements\":[{\"value\":\"10.0.0.1; flush ruleset\"}]}",
+        NULL
+    };
+    for (int i = 0; bad_defs[i]; i++) expect_def(bad_defs[i], -1, NULL, 0, NULL);
+
+    /* maximum element count is enforced before allocation/iteration */
+    {
+        json_value_t *def = json_object();
+        json_object_set(def, "name", json_string("huge"));
+        json_object_set(def, "type", json_string("ipv4_addr"));
+        json_value_t *arr = json_array();
+        for (size_t i = 0; i <= (size_t)NFT_SET_MAX_ELEMENTS; i++) {
+            if (json_array_push(arr, json_object()) != 0) break;
+        }
+        json_object_set(def, "elements", arr);
+        char err[128] = "";
+        checks++;
+        if (nft_set_validate_definition(def, NULL, NULL, 0, NULL, err, sizeof(err)) == 0) {
+            printf("FAIL: over-limit element count accepted\n");
+            failures++;
+        }
+        json_free(def);
+    }
+
+    /* ---- element diff ---- */
+    expect_diff("[]", "[]", 0, 0, 0);
+    expect_diff(NULL, NULL, 0, 0, 0);
+    expect_diff("[{\"value\":\"10.0.0.1\"}]", "[{\"value\":\"10.0.0.1\"}]", 0, 0, 0);
+    expect_diff("[{\"value\":\"10.0.0.1\"}]",
+                "[{\"value\":\"10.0.0.1\"},{\"value\":\"10.0.0.2\"}]", 1, 0, 0);
+    expect_diff("[{\"value\":\"10.0.0.1\"},{\"value\":\"10.0.0.2\"}]",
+                "[{\"value\":\"10.0.0.2\"}]", 0, 1, 0);
+    expect_diff("[{\"value\":\"10.0.0.1\",\"timeout\":60}]",
+                "[{\"value\":\"10.0.0.1\",\"timeout\":300}]", 0, 0, 1);
+    expect_diff("[{\"value\":\"10.0.0.1\"}]",
+                "[{\"value\":\"10.0.0.1\",\"timeout\":60}]", 0, 0, 1);
+    expect_diff("[{\"value\":\"10.0.0.1\",\"timeout\":60}]",
+                "[{\"value\":\"10.0.0.1\"}]", 0, 0, 1);
+    expect_diff("[{\"value\":\"10.0.0.1\"},{\"value\":\"10.0.0.2\"}]",
+                "[{\"value\":\"10.0.0.2\"},{\"value\":\"10.0.0.3\"}]", 1, 1, 0);
+    expect_diff("[{\"value\":\"10.0.0.1\"},{\"value\":\"10.0.0.1\"}]",
+                "[{\"value\":\"10.0.0.1\"}]", 0, 0, 0);
+
+    /* ---- AST @set references ---- */
+    expect_rule("{\"statements\":[{\"type\":\"match\",\"left\":\"ip saddr\",\"op\":\"in\","
+                "\"right\":{\"@set\":\"blocked4\"}},{\"type\":\"accept\"}]}",
+                AST_OK, "ip saddr @blocked4 accept");
+    expect_rule("{\"statements\":[{\"type\":\"match\",\"left\":\"ip saddr\",\"op\":\"!=\","
+                "\"right\":{\"@set\":\"blocked4\"}}]}",
+                AST_OK, "ip saddr != @blocked4");
+    expect_rule("{\"statements\":[{\"type\":\"match\",\"left\":\"tcp dport\",\"op\":\"==\","
+                "\"right\":{\"@set\":\"allowed_ports\"}}]}",
+                AST_OK, "tcp dport @allowed_ports");
+    /* Existing anonymous set syntax is unchanged. */
+    expect_rule("{\"statements\":[{\"type\":\"match\",\"left\":\"tcp dport\",\"op\":\"in\","
+                "\"right\":{\"set\":[\"22\",\"80\"]}}]}",
+                AST_OK, "tcp dport { 22, 80 }");
+    /* Invalid references are rejected as malformed AST, never rendered. */
+    expect_rule("{\"statements\":[{\"type\":\"match\",\"left\":\"ip saddr\",\"right\":"
+                "{\"@set\":\"x; flush ruleset\"}}]}", AST_ERR_INVALID, NULL);
+    expect_rule("{\"statements\":[{\"type\":\"match\",\"left\":\"ip saddr\",\"right\":"
+                "{\"@set\":\"table\"}}]}", AST_ERR_INVALID, NULL);
+    expect_rule("{\"statements\":[{\"type\":\"match\",\"left\":\"ip saddr\",\"right\":"
+                "{\"@set\":\"\"}}]}", AST_ERR_INVALID, NULL);
+    expect_rule("{\"statements\":[{\"type\":\"match\",\"left\":\"ip saddr\",\"right\":"
+                "{\"@set\":42}}]}", AST_ERR_INVALID, NULL);
+    expect_rule("{\"statements\":[{\"type\":\"match\",\"left\":\"ip saddr\",\"right\":"
+                "{\"@set\":null}}]}", AST_ERR_INVALID, NULL);
+
+    printf("%d checks, %d failures\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+}

@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   render error), per-element rows in `nft_set_elements`, immutable element
   snapshots in `nft_set_revisions`, and `firewall_apply_history` for
   apply/rollback snapshots.
+- Named set AST schema and validation (`modules/firewall/sets.c`): allowlisted
+  set types (`ipv4_addr`, `ipv6_addr`, `inet_service`, `inet_proto`,
+  `ether_addr`), flags (`interval`, `timeout`), timeout bounds, canonical
+  IPv4/IPv6 address/CIDR/range, port/range, protocol and MAC element
+  normalization, duplicate-safe definition validation with a 65536 element
+  cap, element-level diffing, and `{"@set":"name"}` references in rule
+  AST values rendering as `@name` (`ip saddr @blocked4 accept`). Existing
+  inline `{"set":[...]}` sets and rule ASTs render unchanged.
 
 ## [0.8.1] - 2026-12-26
 
