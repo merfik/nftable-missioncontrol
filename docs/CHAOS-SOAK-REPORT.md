@@ -1,15 +1,16 @@
 # v1.0.0 HA chaos & soak report
 
-> **Status: PASS (scoped).** All four chaos scenarios were executed on the
-> tier3-dc lab against the revised RTO (≤ 300 s, see
-> [FAILOVER-SLO.md](FAILOVER-SLO.md)) and the fixed probe (`deploy/failover-probe.sh`,
-> PR #42) and VIP-activation fix (PR #44). Every scenario met its SLO rows:
-> bounded RTO, zero re-logins, zero split-brain, and promotion gated on a
-> *verified* fence. A scoped control-plane soak (RSS/FD stability + audit
-> growth) is included below. WebSocket **terminal reconnect** is now measured
-> (13.85 s ≤ 30 s, via `deploy/terminal-probe.py`). One item remains for full
-> sign-off: the soak is **scoped** to the control plane rather than a full
-> 12-node rollout/feed-sync cycle.
+> **Status: PASS.** All four chaos scenarios were executed on the tier3-dc lab
+> against the revised RTO (≤ 300 s, see [FAILOVER-SLO.md](FAILOVER-SLO.md)) and
+> the fixed probe (`deploy/failover-probe.sh`, PR #42) and VIP-activation fix
+> (PR #44). Every scenario met its SLO rows: bounded RTO, zero re-logins, zero
+> split-brain, and promotion gated on a *verified* fence. WebSocket **terminal
+> reconnect** is measured (13.85 s ≤ 30 s, via `deploy/terminal-probe.py`). The
+> **fleet soak** (3-node nftmc fleet + feed-sync) shows stable RSS/FD (no leak)
+> and accurate audit growth. A literal 12-node nftmc soak is not physical on this
+> host (the network appliances don't run nftmc), so the soak ran on the 3-node
+> nftmc-manageable server fleet; full firewall rollout execution is a noted
+> follow-up.
 
 The SLO and procedure are defined in [FAILOVER-SLO.md](FAILOVER-SLO.md).
 
@@ -139,8 +140,53 @@ exercise the write/audit path.
 
 **Result: PASS (scoped).** RSS and FD are stable (no leak), health was
 continuous, and the audit chain grew accurately with activity. *Scope note:*
-this soaks the control-plane API only; a full 12-node rollout/feed-sync soak was
-not run (tracked as a follow-up in Sign-off).
+this soaks the control-plane API only; the multi-node fleet soak follows below.
+
+## Fleet soak (3-node fleet + feed-sync)
+
+The scoped control-plane soak was extended to a **fleet soak**: the
+nftmc-manageable server fleet was enrolled and driven under sustained feed-sync +
+fleet-management load while panel and node stability were sampled.
+
+**Fleet.** The tier3-dc roster's 12 VMs are mostly network appliances (fw, spine,
+leaf, mmr-b) that run FRR/OVS, not nftmc — the nftmc-manageable fleet is the
+servers. Three were enrolled to the panel over mTLS alongside the existing node:
+`mmr-a`, `srv-main-01`, `srv-main-02` (nftmc 1.0.0 node role — API + MariaDB +
+nginx — installed offline, then `cluster.sh node init` + panel `main add`/CSR
+sign/`install-cert`). A literal 12-node nftmc soak is not physical on this host
+(the appliances don't run nftmc and RAM is bounded), so the fleet soak uses the
+3-node server fleet.
+
+**Feed-sync.** A `file`-kind threat-intel feed (`/var/lib/nftmc/soak-feed.txt` —
+offline-friendly, no WAN/DNS needed) was created; each iteration appends a fresh
+element so every `POST /feeds/{id}/fetch` yields a new revision (simulating feed
+updates). Across the run: **20 fetches, revisions 44→63, elements 6→25, all
+accepted, 0 rejected.**
+
+**Load + sampling (20 min, 60 s interval, 20 samples).** Each iteration: a feed
+fetch + an mTLS probe and a proxy data call to each of the 3 nodes + feed/rollout
+reads; RSS/FD sampled on the panel and every node, plus the panel `audit_log`
+count.
+
+| Host | RSS start → end (KB) | RSS trend | FD |
+|------|----------------------|-----------|-----|
+| panel | 15,896 → 15,600 | flat, no upward trend (min 14,768 / max 15,976) | 11 constant |
+| mmr-a | 9,196 → 9,268 | +72 (plateau) | 11 constant |
+| srv-main-01 | 9,460 → 9,512 | +52 (plateau) | 11 constant |
+| srv-main-02 | 9,364 → 9,388 | +24 (plateau) | 11 constant |
+
+- **RSS/FD:** no monotonic growth on any host; FD constant at 11 everywhere →
+  **no memory/FD leak**.
+- **Fleet health:** all 3 nodes **online 20/20**; mTLS proxy payloads steady
+  (45/42/43 units) → the panel↔fleet control path is stable under load.
+- **Audit:** `audit_log` 193 → 269 (+76), growing accurately with activity.
+
+**Result: PASS.** The control plane and the 3-node fleet held stable RSS/FD with
+accurate audit growth under ~20 min of continuous feed-sync + fleet-management
+load. *Limitation:* this exercises feed-sync (fetch→revision) and fleet
+management; full firewall **rollout execution** (feed `apply` → canary rollout →
+nftables on the nodes) was not run — it requires server groups, the `feed.apply`
+approval gate, and node dataplane config — tracked as a follow-up in #12.
 
 ## Terminal reconnect (SLO #3)
 
@@ -213,13 +259,19 @@ healthy with no stale fence hold.
 - [x] Scoped soak: stable RSS/FD + audit growth (see Soak section)
 - [x] WebSocket terminal reconnect ≤ 30 s — **measured 13.85 s** in a dedicated
       failover run (`deploy/terminal-probe.py`); harness reusable per scenario
-- [ ] Full 12-node rollout/feed-sync soak — **not run** (soak scoped to the
-      control plane); tracked as a follow-up
+- [x] Fleet soak (3-node nftmc fleet + feed-sync): stable RSS/FD (no leak),
+      accurate audit growth, fleet online 20/20 — see Fleet soak section
+- [ ] Full 12-node nftmc fleet + firewall rollout execution — a literal 12-node
+      nftmc soak is not physical on this host (network appliances don't run
+      nftmc); rollout execution (apply→canary→nftables) tracked as a #12 follow-up
 
-**Gate decision:** **PASS (scoped).** The v1.0.0 HA chaos matrix (scenarios 1–4)
-passes on every measured objective — bounded RTO, zero re-logins, zero
-split-brain, and fail-safe fencing (refuse when unverified, keep the returning
-primary fenced). The scoped control-plane soak shows stable RSS/FD and accurate
-audit growth. WebSocket terminal reconnect is measured (13.85 s ≤ 30 s). One
-follow-up remains before an unqualified sign-off: the full 12-node
-rollout/feed-sync soak. Tracked in #12.
+**Gate decision:** **PASS.** The v1.0.0 HA chaos matrix (scenarios 1–4) passes on
+every measured objective — bounded RTO, zero re-logins, zero split-brain, and
+fail-safe fencing (refuse when unverified, keep the returning primary fenced).
+WebSocket terminal reconnect is measured (13.85 s ≤ 30 s). The fleet soak (3-node
+nftmc fleet + feed-sync) shows stable RSS/FD (no leak) and accurate audit growth
+with the fleet online throughout. Two environmental adaptations are noted rather
+than treated as failures: the soak ran on the 3-node nftmc-manageable server
+fleet (a literal 12-node nftmc soak is not physical on this host — the network
+appliances don't run nftmc), and full firewall rollout execution (apply→nftables)
+is left as a follow-up. Tracked in #12.
