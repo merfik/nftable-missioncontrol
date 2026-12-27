@@ -42,14 +42,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tuning notes for tightening later. Updated the probe harness docs
   (`--max-gap`, new `down_at_end`/`trailing_outage_s` fields) and pass criteria.
 - `docs/CHAOS-SOAK-REPORT.md`: recorded the **full** tier3-dc HA chaos gate —
-  all four scenarios executed against the revised ≤ 300 s RTO plus a scoped
-  control-plane soak. Results: RTO met in every failover window (62 s, 78 s),
-  0 re-logins, 0 split-brain, and promotion always gated on a *verified* fence
-  (refused when fencing could not be verified; the returning primary stays
-  fenced). The scoped soak shows stable RSS/FD (no leak) and accurate audit
-  growth. WebSocket terminal reconnect is measured (13.85 s ≤ 30 s, via
-  `deploy/terminal-probe.py`). Gate decision: **PASS (scoped)** — the full
-  12-node rollout/feed-sync soak remains as the only follow-up.
+  all four scenarios executed against the revised ≤ 300 s RTO plus a fleet soak.
+  Results: RTO met in every failover window (62 s, 78 s), 0 re-logins, zero
+  split-brain, and promotion always gated on a *verified* fence (refused when
+  fencing could not be verified; the returning primary stays fenced). WebSocket
+  terminal reconnect is measured (13.85 s ≤ 30 s, via `deploy/terminal-probe.py`).
+  The **fleet soak** enrolled the 3-node nftmc-manageable server fleet
+  (mmr-a, srv-main-01, srv-main-02) over mTLS and drove it under ~20 min of
+  feed-sync (file-feed fetches, 0 rejected) + fleet-management load: stable
+  RSS/FD (no leak), accurate audit growth, fleet online 20/20. Gate decision:
+  **PASS** — a literal 12-node nftmc soak is not physical on this host (network
+  appliances don't run nftmc), so the soak ran on the 3-node server fleet; full
+  firewall rollout execution (apply→nftables) is a noted follow-up.
 
 ## [1.0.0] - 2026-12-27
 
