@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Feed Manager UI polish: enabled/disabled toggle with freshness
+  (fresh/stale/never) and error badges, and per-revision element-count deltas
+  in the revision history (`ui.createTable` now passes the row index).
 - Rollout auto-rollback (`auto_rollback` on `/rollouts` and
   `/feeds/{id}/apply`): when the cumulative failure budget is exceeded, the
   engine automatically re-pushes each applied target's saved pre-rollout

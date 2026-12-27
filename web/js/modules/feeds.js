@@ -12,6 +12,16 @@ function fmtTime(value) {
   return value ? esc(String(value).replace('T', ' ').slice(0, 19)) : '-';
 }
 
+function freshnessBadge(feed) {
+  if (!feed.last_fetch_at) return ui.badge('never', 'neutral');
+  const last = Date.parse(String(feed.last_fetch_at).replace(' ', 'T'));
+  if (Number.isNaN(last)) return ui.badge('unknown', 'neutral');
+  const refresh = (feed.refresh_seconds || 3600) * 1000;
+  const age = Date.now() - last;
+  if (age > refresh * 2) return ui.badge('stale', 'warning');
+  return ui.badge('fresh', 'success');
+}
+
 export class FeedsModule {
   constructor(api) { this.api = api; }
 
@@ -47,18 +57,21 @@ export class FeedsModule {
     try {
       const feeds = await this.api.feeds.list();
       el.innerHTML = ui.createTable(
-        ['Name', 'Kind', 'Source', 'Type', 'Trust', 'Rev', 'Last fetch', 'Last error', 'Actions'],
+        ['Name', 'Kind', 'Source', 'Type', 'Trust', 'State', 'Rev', 'Last fetch', 'Last error', 'Actions'],
         feeds,
         f => `<td>${esc(f.name)}</td>
           <td>${esc(f.kind)}</td>
           <td class="code">${esc(f.source)}</td>
           <td>${esc(f.set_type)}</td>
           <td>${ui.badge(f.trust, f.trust === 'domain' ? 'warning' : 'success')}</td>
+          <td>${f.enabled === false ? ui.badge('disabled', 'neutral') : freshnessBadge(f)}
+              ${f.last_error ? ui.badge('error', 'danger') : ''}</td>
           <td>${esc(f.current_revision ?? 0)}</td>
           <td>${fmtTime(f.last_fetch_at)}</td>
           <td class="text-danger">${esc(f.last_error || '')}</td>
           <td>
             <button class="btn-ghost-sm" data-action="fetch-feed" data-id="${esc(f.id)}">Fetch</button>
+            <button class="btn-ghost-sm" data-action="toggle-feed" data-id="${esc(f.id)}" data-enabled="${f.enabled === false ? '0' : '1'}">${f.enabled === false ? 'Enable' : 'Disable'}</button>
             <button class="btn-ghost-sm" data-action="apply-feed" data-id="${esc(f.id)}">Apply</button>
             <button class="btn-ghost-sm" data-action="revisions-feed" data-id="${esc(f.id)}">Revisions</button>
             <button class="btn-ghost-sm" data-action="edit-feed" data-id="${esc(f.id)}">Edit</button>
@@ -67,6 +80,8 @@ export class FeedsModule {
       );
       el.querySelectorAll('[data-action="fetch-feed"]').forEach(b =>
         b.onclick = () => this.fetchFeed(b.dataset.id));
+      el.querySelectorAll('[data-action="toggle-feed"]').forEach(b =>
+        b.onclick = () => this.toggleFeed(b.dataset.id, b.dataset.enabled === '1'));
       el.querySelectorAll('[data-action="apply-feed"]').forEach(b =>
         b.onclick = () => this.showApplyModal(b.dataset.id));
       el.querySelectorAll('[data-action="revisions-feed"]').forEach(b =>
@@ -120,6 +135,13 @@ export class FeedsModule {
       if (res.not_modified) ui.toast('Feed not modified', 'info');
       else ui.toast(`Fetched revision ${res.revision}: ${res.elements} elements ` +
         `(${res.allowlisted} allowlisted, ${res.rejected} rejected)`, 'success');
+      await this.loadFeeds();
+    } catch (e) { ui.toast(e.message, 'danger'); }
+  }
+
+  async toggleFeed(id, currentlyEnabled) {
+    try {
+      await this.api.feeds.update(id, { enabled: !currentlyEnabled });
       await this.loadFeeds();
     } catch (e) { ui.toast(e.message, 'danger'); }
   }
@@ -237,18 +259,27 @@ export class FeedsModule {
     try {
       const revs = await this.api.feeds.revisions(id);
       body.innerHTML = ui.createTable(
-        ['Rev', 'Status', 'Elements', 'Checksum', 'Error', 'Created', 'Actions'],
+        ['Rev', 'Status', 'Elements', 'Δ', 'Checksum', 'Error', 'Created', 'Actions'],
         revs,
-        r => `<td>${esc(r.revision)}</td>
+        (r, idx) => {
+          const older = revs[idx + 1];
+          let delta = '-';
+          if (older && r.status === 'ok' && older.status === 'ok') {
+            const d = r.element_count - older.element_count;
+            delta = d > 0 ? `+${d}` : `${d}`;
+          }
+          return `<td>${esc(r.revision)}</td>
           <td>${ui.badge(r.status, r.status === 'ok' ? 'success' : 'danger')}</td>
           <td>${esc(r.element_count)}</td>
+          <td>${esc(delta)}</td>
           <td class="code">${esc((r.checksum || '').slice(0, 12))}</td>
           <td class="text-danger">${esc(r.error || '')}</td>
           <td>${fmtTime(r.created_at)}</td>
           <td>
             <button class="btn-ghost-sm" data-action="view-rev" data-rev="${esc(r.revision)}">View</button>
             ${r.status === 'ok' ? `<button class="btn-ghost-sm" data-action="rollback-rev" data-rev="${esc(r.revision)}">Rollback</button>` : ''}
-          </td>`
+          </td>`;
+        }
       );
       body.querySelectorAll('[data-action="view-rev"]').forEach(b =>
         b.onclick = () => this.viewRevision(id, b.dataset.rev));
