@@ -30,6 +30,11 @@ target_include_directories(test_sets PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../modu
 target_link_libraries(test_sets PRIVATE nftmc_firewall nftmc_shared)
 add_test(NAME named_set_validation COMMAND test_sets)
 
+add_executable(test_set_render test_set_render.c)
+target_include_directories(test_set_render PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../modules/firewall)
+target_link_libraries(test_set_render PRIVATE nftmc_firewall nftmc_shared)
+add_test(NAME named_set_renderer COMMAND test_set_render)
+
 add_executable(test_totp test_totp.c)
 target_link_libraries(test_totp PRIVATE nftmc_shared)
 add_test(NAME totp_vectors COMMAND test_totp)

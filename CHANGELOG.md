@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cap, element-level diffing, and `{"@set":"name"}` references in rule
   AST values rendering as `@name` (`ip saddr @blocked4 accept`). Existing
   inline `{"set":[...]}` sets and rule ASTs render unchanged.
+- Named set renderer (`nft_render_set`, `nft_table_spec_t.sets`): renders
+  `set <name>` blocks in table scope before chains, with canonical flags and
+  timeout seconds, validated/normalized elements sorted deterministically,
+  and per-element `timeout` clauses. Golden tests cover `ipv4_addr`,
+  `ipv6_addr`, `inet_service` (interval + timeout), `inet_proto`, `ether_addr`
+  and empty sets.
 
 ## [0.8.1] - 2026-12-26
 
