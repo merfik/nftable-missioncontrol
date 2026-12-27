@@ -11,6 +11,11 @@
 #include <string.h>
 #include <syslog.h>
 #include <time.h>
+#include <ctype.h>
+#include <stdarg.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/err.h>
 
 int audit_should_log(const char *method) {
     return method &&
@@ -382,5 +387,295 @@ int audit_backfill(db_pool_t *pool, char *err, size_t errcap) {
     pthread_mutex_unlock(&audit_chain_mutex);
     db_pool_release(pool, conn);
     if (err && errcap) snprintf(err, errcap, "%d", chained);
+    return 0;
+}
+
+/* ---------- signed audit export (v1.0.0) ---------- */
+
+#define AUDIT_SIGNING_KEY "/etc/nftmc/audit-signing.key"
+
+static const char audit_b64[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static char *audit_b64_encode(const unsigned char *in, size_t len) {
+    size_t olen = ((len + 2) / 3) * 4 + 1;
+    char *out = malloc(olen);
+    if (!out) return NULL;
+    size_t o = 0;
+    for (size_t i = 0; i < len; i += 3) {
+        unsigned v = (unsigned)in[i] << 16;
+        if (i + 1 < len) v |= (unsigned)in[i + 1] << 8;
+        if (i + 2 < len) v |= (unsigned)in[i + 2];
+        out[o++] = audit_b64[(v >> 18) & 63];
+        out[o++] = audit_b64[(v >> 12) & 63];
+        out[o++] = (i + 1 < len) ? audit_b64[(v >> 6) & 63] : '=';
+        out[o++] = (i + 2 < len) ? audit_b64[v & 63] : '=';
+    }
+    out[o] = '\0';
+    return out;
+}
+
+static int audit_b64_decode_char(char c) {
+    const char *p = strchr(audit_b64, c);
+    return p ? (int)(p - audit_b64) : -1;
+}
+
+static unsigned char *audit_b64_decode(const char *in, size_t *out_len) {
+    /* Skip whitespace/newlines. */
+    size_t len = strlen(in);
+    unsigned char *out = malloc(len + 1);
+    if (!out) return NULL;
+    size_t o = 0;
+    int val = 0, bits = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (isspace((unsigned char)in[i])) continue;
+        int d = audit_b64_decode_char(in[i]);
+        if (d < 0) continue;
+        val = (val << 6) | d;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out[o++] = (unsigned char)((val >> bits) & 0xFF);
+        }
+    }
+    out[o] = '\0';
+    *out_len = o;
+    return out;
+}
+
+static EVP_PKEY *audit_load_private_key(const char *path) {
+    FILE *fp = fopen(path, "r");
+    if (!fp) return NULL;
+    EVP_PKEY *key = PEM_read_PrivateKey(fp, NULL, NULL, NULL);
+    fclose(fp);
+    return key;
+}
+
+static EVP_PKEY *audit_load_public_key(const char *path) {
+    FILE *fp = fopen(path, "r");
+    if (!fp) return NULL;
+    EVP_PKEY *key = PEM_read_PUBKEY(fp, NULL, NULL, NULL);
+    fclose(fp);
+    return key;
+}
+
+static int audit_sign_bytes(const char *text, size_t len,
+                            unsigned char **sig_out, size_t *sig_len,
+                            char *err, size_t errcap) {
+    EVP_PKEY *key = audit_load_private_key(AUDIT_SIGNING_KEY);
+    if (!key) {
+        if (err && errcap)
+            snprintf(err, errcap, "signing key not readable at %s "
+                                  "(run deploy/gen-audit-key.sh)", AUDIT_SIGNING_KEY);
+        return -1;
+    }
+    EVP_MD_CTX *md = EVP_MD_CTX_new();
+    int rc = -1;
+    unsigned char sig[64];
+    size_t siglen = sizeof(sig);
+    if (md && EVP_DigestSignInit(md, NULL, NULL, NULL, key) == 1 &&
+        EVP_DigestSign(md, sig, &siglen, (const unsigned char *)text, len) == 1) {
+        *sig_out = malloc(siglen);
+        if (*sig_out) {
+            memcpy(*sig_out, sig, siglen);
+            *sig_len = siglen;
+            rc = 0;
+        }
+    }
+    if (rc != 0 && err && errcap) snprintf(err, errcap, "audit signing failed");
+    EVP_MD_CTX_free(md);
+    EVP_PKEY_free(key);
+    return rc;
+}
+
+/* Small growable string buffer for export assembly. */
+typedef struct { char *buf; size_t len, cap; } exp_sb_t;
+static void exp_sb_init(exp_sb_t *b) { b->cap = 4096; b->len = 0; b->buf = malloc(b->cap); if (b->buf) b->buf[0]='\0'; }
+static void exp_sb_addf(exp_sb_t *b, const char *fmt, ...) {
+    if (!b->buf) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(b->buf + b->len, b->cap - b->len, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if ((size_t)n >= b->cap - b->len) {
+        size_t ncap = b->cap;
+        while (ncap < b->len + (size_t)n + 1) ncap *= 2;
+        char *nb = realloc(b->buf, ncap);
+        if (!nb) return;
+        b->buf = nb; b->cap = ncap;
+    }
+    va_start(ap, fmt);
+    vsnprintf(b->buf + b->len, b->cap - b->len, fmt, ap);
+    va_end(ap);
+    b->len += (size_t)n;
+}
+static void exp_sb_add(exp_sb_t *b, const char *s, size_t n) {
+    if (!b->buf || !s) return;
+    while (b->len + n + 1 > b->cap) {
+        size_t ncap = b->cap * 2;
+        char *nb = realloc(b->buf, ncap);
+        if (!nb) return;
+        b->buf = nb; b->cap = ncap;
+    }
+    memcpy(b->buf + b->len, s, n);
+    b->len += n;
+    b->buf[b->len] = '\0';
+}
+static void exp_sb_adds(exp_sb_t *b, const char *s) { if (s) exp_sb_add(b, s, strlen(s)); }
+static void exp_sb_addb(exp_sb_t *b, const char *s) { exp_sb_add(b, s, strlen(s)); }
+
+static void audit_csv_field(exp_sb_t *b, const char *s) {
+    exp_sb_addb(b, "\"");
+    for (const char *p = s ? s : ""; *p; p++) {
+        if (*p == '"') exp_sb_addb(b, "\"\"");
+        else { char c = *p; exp_sb_add(b, &c, 1); }
+    }
+    exp_sb_addb(b, "\"");
+}
+
+int audit_export(db_pool_t *pool, int tenant_id, const char *format,
+                 char **out_text, size_t *out_len, char **out_sig_b64,
+                 char *err, size_t errcap) {
+    if (err && errcap) err[0] = '\0';
+    if (out_text) *out_text = NULL;
+    if (out_len) *out_len = 0;
+    if (out_sig_b64) *out_sig_b64 = NULL;
+    if (!pool) { if (err && errcap) snprintf(err, errcap, "no DB pool"); return -1; }
+    int csv = format && strcmp(format, "csv") == 0;
+
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) { if (err && errcap) snprintf(err, errcap, "DB unavailable"); return -1; }
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT id,tenant_id,user_id,action,target_type,target_id,ip,"
+        "CAST(diff AS CHAR) AS diff,created_at,prev_hash,row_hash "
+        "FROM audit_log WHERE tenant_id=? ORDER BY id ASC");
+    json_value_t *rows = NULL;
+    int rc = stmt ? db_stmt_query(stmt, &rows, 1, &tenant_id) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0 || !rows || rows->type != JSON_ARRAY) {
+        json_free(rows);
+        if (err && errcap) snprintf(err, errcap, "cannot read audit_log");
+        return -1;
+    }
+
+    exp_sb_t sb;
+    exp_sb_init(&sb);
+    if (!sb.buf) { json_free(rows); if (err && errcap) snprintf(err, errcap, "out of memory"); return -1; }
+    if (csv) {
+        exp_sb_adds(&sb, "id,tenant_id,user_id,action,target_type,target_id,ip,diff,created_at,prev_hash,row_hash\n");
+    }
+    for (size_t i = 0; i < rows->data.array.count; i++) {
+        json_value_t *r = rows->data.array.items[i];
+        long long id = (long long)json_get_number(r, "id", 0);
+        int tid = (int)json_get_number(r, "tenant_id", 0);
+        int uid = (int)json_get_number(r, "user_id", 0);
+        const char *action = json_get_string(r, "action", "");
+        const char *tt = json_get_string(r, "target_type", "");
+        const char *ti = json_get_string(r, "target_id", "");
+        const char *ip = json_get_string(r, "ip", "");
+        const char *diff = json_get_string(r, "diff", "");
+        const char *created = json_get_string(r, "created_at", "");
+        const char *prev = json_get_string(r, "prev_hash", "");
+        const char *rowh = json_get_string(r, "row_hash", "");
+        if (csv) {
+            exp_sb_addf(&sb, "%lld,%d,%d,", id, tid, uid);
+            audit_csv_field(&sb, action); exp_sb_addb(&sb, ",");
+            audit_csv_field(&sb, tt); exp_sb_addb(&sb, ",");
+            audit_csv_field(&sb, ti); exp_sb_addb(&sb, ",");
+            audit_csv_field(&sb, ip); exp_sb_addb(&sb, ",");
+            audit_csv_field(&sb, diff); exp_sb_addb(&sb, ",");
+            audit_csv_field(&sb, created); exp_sb_addb(&sb, ",");
+            audit_csv_field(&sb, prev); exp_sb_addb(&sb, ",");
+            audit_csv_field(&sb, rowh); exp_sb_addb(&sb, "\n");
+        } else {
+            json_value_t *o = json_object();
+            json_object_set(o, "id", json_number((double)id));
+            json_object_set(o, "tenant_id", json_number((double)tid));
+            json_object_set(o, "user_id", uid > 0 ? json_number((double)uid) : json_null());
+            json_object_set(o, "action", json_string(action));
+            json_object_set(o, "target_type", json_string(tt));
+            json_object_set(o, "target_id", ti && *ti ? json_string(ti) : json_null());
+            json_object_set(o, "ip", ip && *ip ? json_string(ip) : json_null());
+            json_object_set(o, "diff", diff && *diff ? json_parse(diff, strlen(diff), NULL) : json_null());
+            json_object_set(o, "created_at", json_string(created));
+            json_object_set(o, "prev_hash", prev && *prev ? json_string(prev) : json_null());
+            json_object_set(o, "row_hash", rowh && *rowh ? json_string(rowh) : json_null());
+            char *line = json_stringify(o, 0);
+            json_free(o);
+            if (line) { exp_sb_adds(&sb, line); exp_sb_addb(&sb, "\n"); free(line); }
+        }
+    }
+    json_free(rows);
+
+    unsigned char *sig = NULL;
+    size_t siglen = 0;
+    if (audit_sign_bytes(sb.buf, sb.len, &sig, &siglen, err, errcap) != 0) {
+        free(sb.buf);
+        return -1;
+    }
+    char *sig_b64 = audit_b64_encode(sig, siglen);
+    free(sig);
+    if (!sig_b64) { free(sb.buf); if (err && errcap) snprintf(err, errcap, "out of memory"); return -1; }
+    if (out_text) *out_text = sb.buf;
+    else free(sb.buf);
+    if (out_len) *out_len = sb.len;
+    if (out_sig_b64) *out_sig_b64 = sig_b64;
+    else free(sig_b64);
+    return 0;
+}
+
+int audit_verify_file(const char *export_path, const char *sig_path,
+                      const char *pub_path, char *err, size_t errcap) {
+    if (err && errcap) err[0] = '\0';
+    FILE *fp = fopen(export_path, "rb");
+    if (!fp) { if (err && errcap) snprintf(err, errcap, "cannot open export"); return -1; }
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (sz < 0) { fclose(fp); if (err && errcap) snprintf(err, errcap, "cannot size export"); return -1; }
+    char *text = malloc((size_t)sz + 1);
+    if (!text || fread(text, 1, (size_t)sz, fp) != (size_t)sz) {
+        free(text); fclose(fp);
+        if (err && errcap) snprintf(err, errcap, "cannot read export");
+        return -1;
+    }
+    text[sz] = '\0';
+    fclose(fp);
+
+    fp = fopen(sig_path, "rb");
+    if (!fp) { free(text); if (err && errcap) snprintf(err, errcap, "cannot open signature"); return -1; }
+    fseek(fp, 0, SEEK_END);
+    long ssz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    char *sbuf = malloc((size_t)ssz + 1);
+    if (!sbuf || fread(sbuf, 1, (size_t)ssz, fp) != (size_t)ssz) {
+        free(sbuf); fclose(fp); free(text);
+        if (err && errcap) snprintf(err, errcap, "cannot read signature");
+        return -1;
+    }
+    sbuf[ssz] = '\0';
+    fclose(fp);
+
+    EVP_PKEY *pub = audit_load_public_key(pub_path);
+    if (!pub) {
+        free(text); free(sbuf);
+        if (err && errcap) snprintf(err, errcap, "cannot read public key");
+        return -1;
+    }
+    size_t siglen = 0;
+    unsigned char *sig = audit_b64_decode(sbuf, &siglen);
+    free(sbuf);
+    if (!sig) { EVP_PKEY_free(pub); free(text); if (err && errcap) snprintf(err, errcap, "bad signature encoding"); return -1; }
+
+    EVP_MD_CTX *md = EVP_MD_CTX_new();
+    int ok = (md && EVP_DigestVerifyInit(md, NULL, NULL, NULL, pub) == 1 &&
+              EVP_DigestVerify(md, sig, siglen, (const unsigned char *)text, (size_t)sz) == 1);
+    EVP_MD_CTX_free(md);
+    EVP_PKEY_free(pub);
+    free(sig);
+    if (!ok) { free(text); if (err && errcap) snprintf(err, errcap, "signature verification failed"); return -1; }
+    free(text);
     return 0;
 }
