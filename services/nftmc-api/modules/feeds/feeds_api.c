@@ -671,8 +671,26 @@ static int handle_feeds_fetch(http_request_t *req, http_response_t *res, void *u
         return http_response_json(res, 200, obj);
     }
 
-    /* Parse the fetched body through the pure feed parser. */
+    /* Parse the fetched body through the pure feed parser, with the built-in
+       never-block ranges plus any tenant-configured allowlist CIDRs. */
     json_value_t *allowlist = feed_default_allowlist();
+    if (allowlist) {
+        MYSQL_STMT *als = db_prepare(conn,
+            "SELECT cidr FROM threat_feed_allowlists WHERE tenant_id=? ORDER BY id");
+        json_value_t *arows = NULL;
+        int arc = als ? db_stmt_query(als, &arows, 1, &tid) : -1;
+        if (als) db_stmt_close(als);
+        if (arc == 0 && arows && arows->type == JSON_ARRAY) {
+            for (size_t i = 0; i < arows->data.array.count; i++) {
+                const char *cidr = json_get_string(arows->data.array.items[i],
+                                                   "cidr", "");
+                if (!cidr || !*cidr) continue;
+                json_value_t *v = json_string(cidr);
+                if (!v || json_array_push(allowlist, v) != 0) json_free(v);
+            }
+        }
+        json_free(arows);
+    }
     json_value_t *elems = NULL;
     feed_parse_stats_t stats;
     char perr[256] = "";
@@ -1108,9 +1126,90 @@ static int handle_feed_apply(http_request_t *req, http_response_t *res, void *ud
     return http_response_json(res, 201, obj);
 }
 
+/* ---------- tenant never-block allowlist ---------- */
+
+static int handle_feed_allowlists_list(http_request_t *req, http_response_t *res,
+                                       void *ud) {
+    db_pool_t *pool = ud;
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT id,cidr,created_at FROM threat_feed_allowlists "
+        "WHERE tenant_id=? ORDER BY id");
+    json_value_t *rows = NULL;
+    int rc = stmt ? db_stmt_query(stmt, &rows, 1, &tid) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0 || !rows || rows->type != JSON_ARRAY) {
+        json_free(rows);
+        return http_response_text(res, 500, "DB query failed");
+    }
+    return http_response_json(res, 200, rows);
+}
+
+static int handle_feed_allowlists_create(http_request_t *req, http_response_t *res,
+                                         void *ud) {
+    db_pool_t *pool = ud;
+    if (!req->json || req->json->type != JSON_OBJECT)
+        return http_response_text(res, 400, "Invalid JSON");
+    const char *cidr = json_get_string(req->json, "cidr", "");
+    char norm[64];
+    if (feed_allowlist_normalize(cidr, norm, sizeof(norm)) != 0)
+        return http_response_text(res, 400, "invalid cidr");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *ins = db_prepare(conn,
+        "INSERT INTO threat_feed_allowlists (tenant_id,cidr) VALUES (?,?)");
+    int rc = -1, dup = 0;
+    long long new_id = 0;
+    if (ins) {
+        char *np = norm;
+        rc = db_stmt_exec(ins, 1, &tid, 2, &np);
+        if (rc == 0) new_id = (long long)mysql_stmt_insert_id(ins);
+        else if (mysql_stmt_errno(ins) == 1062) dup = 1;
+        db_stmt_close(ins);
+    }
+    db_pool_release(pool, conn);
+    if (rc != 0) {
+        return http_response_text(res, dup ? 409 : 500,
+                                  dup ? "Allowlist entry already exists" : "DB insert failed");
+    }
+    json_value_t *obj = json_object();
+    json_object_set(obj, "id", json_number((double)new_id));
+    json_object_set(obj, "cidr", json_string(norm));
+    return http_response_json(res, 201, obj);
+}
+
+static int handle_feed_allowlists_delete(http_request_t *req, http_response_t *res,
+                                         void *ud) {
+    db_pool_t *pool = ud;
+    int id;
+    if (parse_id(req->route_params[0], &id) != 0)
+        return http_response_text(res, 400, "Invalid ID");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "DELETE FROM threat_feed_allowlists WHERE id=? AND tenant_id=?");
+    int rc = stmt ? db_stmt_exec(stmt, 1, &id, 1, &tid) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0) return http_response_text(res, 500, "DB delete failed");
+    return http_response_empty(res, 204);
+}
+
 int feeds_register_routes(http_server_t *srv, db_pool_t *pool) {
     http_server_add_route(srv, "GET", "/api/v1/feeds", handle_feeds_list, pool);
     http_server_add_route(srv, "POST", "/api/v1/feeds", handle_feeds_create, pool);
+    /* Literal sub-resources must be registered before the /feeds/{id} catch. */
+    http_server_add_route(srv, "GET", "/api/v1/feeds/allowlists",
+                          handle_feed_allowlists_list, pool);
+    http_server_add_route(srv, "POST", "/api/v1/feeds/allowlists",
+                          handle_feed_allowlists_create, pool);
+    http_server_add_route(srv, "DELETE", "/api/v1/feeds/allowlists/{id}",
+                          handle_feed_allowlists_delete, pool);
     http_server_add_route(srv, "GET", "/api/v1/feeds/{id}", handle_feeds_get, pool);
     http_server_add_route(srv, "PUT", "/api/v1/feeds/{id}", handle_feeds_update, pool);
     http_server_add_route(srv, "DELETE", "/api/v1/feeds/{id}", handle_feeds_delete, pool);

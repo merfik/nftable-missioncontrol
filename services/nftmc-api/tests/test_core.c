@@ -153,6 +153,8 @@ int main(void) {
     expect_describe("PUT", "/api/v1/feeds/3", "update", "feed", "3");
     expect_describe("POST", "/api/v1/feeds/3/fetch", "create", "feed", "3");
     expect_describe("GET", "/api/v1/feeds/3/revisions", "GET", "feed_revision", "3");
+    expect_describe("POST", "/api/v1/feeds/allowlists", "create", "feed_allowlist", "");
+    expect_describe("DELETE", "/api/v1/feeds/allowlists/2", "delete", "feed_allowlist", "2");
     expect_describe("POST", "/api/v1/firewall/apply", "apply", "firewall", "");
     expect_describe("POST", "/api/v1/firewall/backup", "backup", "firewall", "");
     expect_describe("POST", "/api/v1/firewall/import", "import", "firewall", "");

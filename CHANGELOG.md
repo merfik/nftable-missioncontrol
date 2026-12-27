@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   immutable `threat_feed_revisions` snapshots that keep the last good revision
   on fetch failure, and tenant `threat_feed_allowlists` for never-block
   protection. `install.sh` runs the migration.
+- Tenant never-block allowlist CRUD (`/feeds/allowlists`): feed fetches drop
+  elements overlapping the built-in ranges plus tenant-configured CIDRs.
 - Threat-intel feed rollout apply (`POST /feeds/{id}/apply`): builds a
   version-2 firewall document with the current good revision's elements as an
   `interval` named set, versions the feed's `feed-<id>` policy template and

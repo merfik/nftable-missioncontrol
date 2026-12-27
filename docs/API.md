@@ -242,6 +242,9 @@ under `/var/lib/nftmc/`.
 | GET | `/feeds/{id}/revisions/{rev}` | — |
 | POST | `/feeds/{id}/rollback` | `{"revision": N}` |
 | POST | `/feeds/{id}/apply` | `{"group_id","canary_server_id"?,"mode"?,"batch_size"?,"max_failures"?}` |
+| GET | `/feeds/allowlists` | — |
+| POST | `/feeds/allowlists` | `{"cidr"}` |
+| DELETE | `/feeds/allowlists/{id}` | — |
 
 `kind` is `url`, `file` or `resolver`. URL feeds must use `https://`, resolve
 to a public address (SSRF guard) and never follow redirects; file feeds are
@@ -269,7 +272,9 @@ CIDR elements are valid), stores it as a new version of the feed's
 `group_id` through the existing rollout engine. The response is
 `{"rollout_id","template_id","template_version","revision"}`; start/advance/
 abort/rollback the rollout with the normal `/rollouts/{id}/...` endpoints.
-Apply is gated with the `feed.apply` approval action. Note: rolling back to a
+Tenant never-block allowlists (`/feeds/allowlists`) add extra CIDRs on top of
+the built-in ranges; feed fetches drop any element overlapping the combined
+list. Apply is gated with the `feed.apply` approval action. Note: rolling back to a
 previous state whose document contains no tables restores the database but
 does not flush an already-applied live ruleset (a pre-existing apply
 reconciliation limitation). All feed endpoints are admin-only (feed
