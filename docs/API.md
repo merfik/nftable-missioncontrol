@@ -230,6 +230,32 @@ new history snapshot records the rollback. Rollback is gateable via the
 that full script, so sets survive backup/restore. Backup/restore paths must be
 under `/var/lib/nftmc/`.
 
+### DPI feature gate (v1.1.0+)
+
+Rules may carry AST v2 DPI statements (`dpi`, `tls_inspect`, `l7_match`,
+`quarantine` — schemas in `services/nftmc-api/modules/firewall/dpi.h`).
+Because applying them steers traffic into the userspace inspection path, a
+**live** `/apply` or `/rollback` of a ruleset containing such statements is
+refused with `409 {"error":"dpi_daemon_required"}` until an `nftmc-dpi`
+daemon has registered on its control socket with at least the minimum
+protocol version. `{"dry_run":true}` is always allowed (it renders without
+touching the dataplane). The gate fails closed: missing socket, timeout,
+malformed answer or an older protocol all count as "not registered".
+
+Registration protocol (AF_UNIX, line-based JSON): the control plane connects
+to `dpi_control_socket` and sends `{"hello":1}`; the daemon answers
+`{"name":"nftmc-dpi","proto":N}`. Configuration (`/etc/nftmc/api.conf`):
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `dpi_control_socket` | `/run/nftmc-dpi/control.sock` | daemon control socket to probe |
+| `dpi_proto_min` | `1` | minimum daemon protocol version accepted |
+| `dpi_probe_timeout_ms` | `250` | probe answer timeout |
+
+The daemon itself lands with Milestone 2 (v1.2.0); until then the gate is
+permanently closed for DPI statements by design (no black-holing steering
+rules nothing can execute).
+
 ## Threat-intel feeds (admin only)
 
 | Method | Path | Body |

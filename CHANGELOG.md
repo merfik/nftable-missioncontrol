@@ -42,6 +42,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clean Debian 13 VM (build → source-package rebuild → `apt install` →
   `install.sh` → `verify.sh` 27/1/0 → upgrade 1.0.0-1→2 → purge → tarball
   path) plus the source-package rebuild and `uninstall.sh` flows.
+- DPI feature gate (ROADMAP-2.0 Milestone 1): a live `POST /firewall/apply`
+  or `/rollback` of a ruleset carrying AST v2 DPI statements
+  (`dpi`/`tls_inspect`/`l7_match`/`quarantine`) is refused with
+  `409 dpi_daemon_required` until an `nftmc-dpi` daemon registers on its
+  control socket (`{"hello":1}` → `{"name","proto"}`, protocol >=
+  `dpi_proto_min`); dry-runs always render. Fails closed on missing socket,
+  timeout, malformed answer or old protocol. Configured via
+  `dpi_control_socket` / `dpi_proto_min` / `dpi_probe_timeout_ms` in
+  `api.conf` (documented in `docs/API.md`). The daemon lands in Milestone 2,
+  so the gate is closed for DPI statements by design until then — v1.1
+  cannot black-hole traffic with rules nothing can execute. New ctest suite
+  `dpi_feature_gate` (fork-based fake daemons).
 - AST v2 statement validation (ROADMAP-2.0 Milestone 1): strict validators for
   the high-level DPI statement types `dpi` (queue/tproxy steering),
   `tls_inspect`, `l7_match` and `quarantine`
