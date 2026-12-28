@@ -28,6 +28,7 @@ add_library(nftmc_firewall STATIC
     modules/firewall/api.c
     modules/firewall/nft.c
     modules/firewall/ast.c
+    modules/firewall/dpi.c
     modules/firewall/render.c
     modules/firewall/sets.c
     modules/firewall/sets_api.c

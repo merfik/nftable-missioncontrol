@@ -42,6 +42,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clean Debian 13 VM (build → source-package rebuild → `apt install` →
   `install.sh` → `verify.sh` 27/1/0 → upgrade 1.0.0-1→2 → purge → tarball
   path) plus the source-package rebuild and `uninstall.sh` flows.
+- AST v2 statement validation (ROADMAP-2.0 Milestone 1): strict validators for
+  the high-level DPI statement types `dpi` (queue/tproxy steering),
+  `tls_inspect`, `l7_match` and `quarantine`
+  (`nftmc_dpi_validate_stmt()` / `nftmc_dpi_validate_rule()`, detection via
+  `nftmc_ast_stmt_is_v2()` / `nftmc_ast_rule_has_v2()`,
+  `modules/firewall/dpi.c`). Exact key sets per type, charset/length caps,
+  wildcard-SNI patterns and regcomp-checked regexes. The v1 renderer keeps
+  rejecting these statements (no raw nft passthrough); split compilation into
+  kernel steering rules + the userspace policy artifact lands in the next
+  Milestone 1 PR. New ctest suite `ast_v2_validation`.
 
 ### Fixed
 - `deploy/install.sh` prebuilt-tarball path (#7): a fresh install from the
