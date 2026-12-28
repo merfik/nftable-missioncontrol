@@ -6,9 +6,7 @@ dist/
 sdk/
 *.tar.gz
 
-# Local/pre-alpha packaging and VM provisioning helpers (not part of release history)
-deploy/make-deb.sh
-deploy/make-source-deb.sh
+# Local dev-VM provisioning helpers (not release tooling)
 deploy/provision-dev-vms.sh
 deploy/vm-bootstrap-dev-user.sh
 
