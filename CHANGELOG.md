@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quarantine sets and hardened fail-open with liveness watchdog (M2), M3 split
   into TPROXY gateway / reverse proxy with a spike first, migration renumbered
   to v16+ (head is v15), per-milestone security review, SDK scoped out.
+- Phase 0 DPI groundwork (ROADMAP-2.0): reserve the upper ct/meta mark band
+  (`>= 0x01000000`) for DPI steering — the AST renderer now rejects user rules
+  referencing a reserved mark (`NFTMC_DPI_MARK_MIN`/`MAX` +
+  `nftmc_mark_dpi_reserved()` in `ast.h`; allocation documented in
+  `docs/FIREWALL-MARKS.md`), plus an optional `-DENABLE_DPI=ON` CMake flag with
+  libnetfilter-queue/libmnl detection (off by default; the daemon lands in v1.2.0).
 
 ### Fixed
 - `deploy/replication.sh` VIP control: `vip_control()` silently returned 0
