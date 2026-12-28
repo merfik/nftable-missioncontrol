@@ -3,6 +3,11 @@ target_include_directories(test_ast_render PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/.
 target_link_libraries(test_ast_render PRIVATE nftmc_firewall nftmc_shared)
 add_test(NAME ast_renderer COMMAND test_ast_render)
 
+add_executable(test_ast_v2 test_ast_v2.c)
+target_include_directories(test_ast_v2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../modules/firewall)
+target_link_libraries(test_ast_v2 PRIVATE nftmc_firewall nftmc_shared)
+add_test(NAME ast_v2_validation COMMAND test_ast_v2)
+
 add_executable(test_shared test_shared.c)
 target_link_libraries(test_shared PRIVATE nftmc_shared)
 add_test(NAME shared_helpers COMMAND test_shared)
