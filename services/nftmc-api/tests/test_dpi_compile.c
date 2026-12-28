@@ -207,7 +207,6 @@ int main(void) {
     {
         dpi_policy_t p1, p2;
         dpi_policy_init(&p1, 1);
-        dpi_policy_init(&p2, 1);
 
         checks++;
         unsigned long long m0 = dpi_policy_take_mark(&p1);
