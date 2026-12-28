@@ -27,6 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `nftmc_mark_dpi_reserved()` in `ast.h`; allocation documented in
   `docs/FIREWALL-MARKS.md`), plus an optional `-DENABLE_DPI=ON` CMake flag with
   libnetfilter-queue/libmnl detection (off by default; the daemon lands in v1.2.0).
+- Full multi-node firewall rollout execution (ROADMAP-2.0 Phase 0, closes the
+  last #12 follow-up): ran `feed.apply` → canary → advance → completed across
+  the 3-node lab fleet (mmr-a, srv-main-01, srv-main-02) with live nftables
+  verification, zero drift and per-node rollback snapshots. The run surfaced a
+  post-promotion gap — the new primary's cluster client certificate is not
+  enrolled on the nodes (canary correctly failed with HTTP 401) — and the
+  re-enrolment procedure is now documented (`docs/HA-REPLICATION.md` §8 step 7,
+  results in `docs/CHAOS-SOAK-REPORT.md`).
 
 ### Fixed
 - `deploy/replication.sh` VIP control: `vip_control()` silently returned 0

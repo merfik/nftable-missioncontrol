@@ -262,6 +262,31 @@ Redfish path needs emulation.
 6. When the old primary returns, **do not start it as a panel**:
    `sudo ./deploy/replication.sh demote --yes`, then rejoin it as a replica
    against the new primary with `join-replica`.
+7. **Re-enrol the new primary's cluster certificate on every managed node.**
+   Node `client_certs` hold per-panel-host fingerprints, so the promoted
+   standby's own key is unknown to the nodes: the first data-plane call
+   (rollout export/import) fails with `HTTP 401` while cluster health checks
+   still report the fleet online (`/api/v1/health` is unauthenticated). For
+   each server id on the new primary:
+
+   ```bash
+   # 1. key + CSR (the same material `cluster.sh main add` produces)
+   sudo openssl genrsa -out /etc/nftmc/cluster/<id>.key 2048
+   sudo chmod 0600 /etc/nftmc/cluster/<id>.key
+   sudo openssl req -new -key /etc/nftmc/cluster/<id>.key \
+       -subj "/CN=cluster-main/OU=<id>/O=nftable-missioncontrol" \
+       -out /etc/nftmc/cluster/<id>.csr
+   sudo chown nftmc:nftmc /etc/nftmc/cluster/<id>.key /etc/nftmc/cluster/<id>.csr
+   # 2. copy the CSR to the node and sign it there (registers the fingerprint
+   #    under the node's cluster-main user):
+   #      sudo ./deploy/cluster.sh node accept <id>.csr main
+   # 3. copy the signed cert back and install it (verifies the cert/key pair):
+   sudo ./deploy/cluster.sh main install-cert <id> <signed>.crt
+   ```
+
+   Verify per node: `curl --cert /etc/nftmc/cluster/<id>.crt --key
+   /etc/nftmc/cluster/<id>.key https://<node>/api/v1/auth/me` →
+   `{"username":"cluster-main","role":"admin",…}`.
 
 A full drill was exercised in the lab: fence the primary (stop panel and
 MariaDB), promote the standby, verify health and login, demote the standby,
@@ -283,6 +308,7 @@ refused promotion while the primary still answered.
 | In-memory terminal sessions | lost on failover |
 | Panel logins | preserved (sessions live in the database) |
 | Node databases | not replicated; each node owns its data |
+| Cluster client certs | per control-plane host; promotion does **not** carry node enrolment — re-enrol the new primary on every node (§8 step 7) |
 
 Galera/synchronous replication and automatic failover are deliberately out of
 scope for now.
@@ -306,3 +332,4 @@ scope for now.
 | Lag grows | primary load, `Seconds_Behind_Master`, network through SSH |
 | Promote refuses | primary still answers; fence it first |
 | Promote fails on RESET MASTER | binary logging must be enabled in the standby config |
+| Rollout/push to a node fails with HTTP 401 | new primary's cluster cert not enrolled on the node — §8 step 7 (health checks stay green: `/api/v1/health` is unauthenticated) |
