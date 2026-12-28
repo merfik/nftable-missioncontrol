@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "transfer.h"
 #include "ast.h"
+#include "dpi.h"
 #include "sets.h"
 #include "approval.h"
 #include "nftmc_sha256.h"
@@ -10,6 +11,8 @@
 #include <string.h>
 
 extern char *nft_generate_from_db(db_pool_t *pool, int tenant_id);
+extern int nft_generate_dpi_policy(db_pool_t *pool, int tenant_id,
+                                   char **json_out, char **sha256_out);
 
 static int valid_family(const char *f) {
     static const char *families[] = {"ip", "ip6", "inet", "arp", "bridge", "netdev", NULL};
@@ -311,6 +314,24 @@ static int handle_export(http_request_t *req, http_response_t *res, void *ud) {
         if (!script) return http_response_text(res, 500, "Config generation failed");
         int rc = http_response_text(res, 200, script);
         free(script);
+        return rc;
+    }
+    if (format && strcmp(format, "dpi_policy") == 0) {
+        /* DPI policy artifact (Milestone 1 split compilation): deterministic,
+         * checksummed, same steering marks as the rendered nft script. */
+        char *pj = NULL, *sha = NULL;
+        if (nft_generate_dpi_policy(pool, tenant_id, &pj, &sha) != 0 || !pj) {
+            free(pj); free(sha);
+            return http_response_text(res, 500, "DPI policy generation failed");
+        }
+        char *perr = NULL;
+        json_value_t *doc = json_parse(pj, strlen(pj), &perr);
+        free(perr);
+        free(pj);
+        free(sha);
+        if (!doc) return http_response_text(res, 500, "DPI policy serialization failed");
+        int rc = http_response_json(res, 200, doc);
+        json_free(doc);
         return rc;
     }
 

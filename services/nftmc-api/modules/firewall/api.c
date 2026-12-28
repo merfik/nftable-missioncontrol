@@ -8,15 +8,18 @@
 #include "approval.h"
 #include "nftmc_json.h"
 #include <ctype.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <errno.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <limits.h>
 
 /* Implemented in nft.c */
-extern int nft_validate_ruleset(db_pool_t *pool, int tenant_id, char **script_out, char **errmsg);
+extern int nft_validate_ruleset(db_pool_t *pool, int tenant_id, char **script_out, char **errmsg,
+                                dpi_policy_t **policy_out);
 extern int nft_ruleset_has_v2(db_pool_t *pool, int tenant_id);
 extern int nft_backup_to_file(db_pool_t *, int, const char *);
 extern int nft_restore_from_file(db_pool_t *, int, const char *);
@@ -561,6 +564,21 @@ static int apply_script_text(const char *script, const char **err_out) {
     return ret;
 }
 
+/* Persist the DPI policy artifact for the nftmc-dpi daemon (Milestone 2).
+ * The API runs as the nftmc user, which owns /var/lib/nftmc. */
+static int dpi_write_policy_artifact(const char *json_text) {
+    const char *dir = "/var/lib/nftmc/dpi";
+    if (mkdir(dir, 0750) != 0 && errno != EEXIST) return -1;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/dpi_policy.json", dir);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0640);
+    if (fd < 0) return -1;
+    size_t len = strlen(json_text);
+    ssize_t w = write(fd, json_text, len);
+    close(fd);
+    return (w >= 0 && (size_t)w == len) ? 0 : -1;
+}
+
 static int handle_apply(http_request_t *req, http_response_t *res, void *ud) {
     db_pool_t *pool = ud;
     if (approval_require(req, res, pool, "firewall.apply", "firewall", "0", 0,
@@ -569,8 +587,9 @@ static int handle_apply(http_request_t *req, http_response_t *res, void *ud) {
     int uid = req->session ? atoi(json_get_string(req->session, "user_id", "0")) : 0;
     char *script = NULL;
     char *err = NULL;
+    dpi_policy_t *dpi_policy = NULL;
 
-    int vrc = nft_validate_ruleset(pool, tid, &script, &err);
+    int vrc = nft_validate_ruleset(pool, tid, &script, &err, &dpi_policy);
     if (vrc != 0) {
         json_value_t *obj = json_object();
         json_object_set(obj, "success", json_bool(0));
@@ -599,8 +618,25 @@ static int handle_apply(http_request_t *req, http_response_t *res, void *ud) {
                             json_string(gerr[0] ? gerr
                                       : "no nftmc-dpi daemon registered"));
             free(script);
+            if (dpi_policy) { dpi_policy_free(dpi_policy); free(dpi_policy); }
             return http_response_json(res, 409, obj);
         }
+    }
+
+    /*
+     * Finalize the DPI policy artifact (Milestone 1 split compilation): the
+     * dry-run response carries it next to the kernel script; a live apply
+     * persists it for the nftmc-dpi daemon. Marks in the policy match the
+     * rendered steering rules exactly (same deterministic render pass).
+     */
+    char *dpi_json = NULL, *dpi_sha = NULL;
+    if (dpi_policy) {
+        if (dpi_policy_finalize(dpi_policy, &dpi_json, &dpi_sha) != 0) {
+            free(dpi_json); dpi_json = NULL;
+            free(dpi_sha); dpi_sha = NULL;
+        }
+        dpi_policy_free(dpi_policy);
+        free(dpi_policy);
     }
 
     /*
@@ -628,7 +664,18 @@ static int handle_apply(http_request_t *req, http_response_t *res, void *ud) {
     json_value_t *obj = json_object();
     json_object_set(obj, "success", json_bool(ret == 0));
     json_object_set(obj, "dry_run", json_bool(dry));
-    if (dry) json_object_set(obj, "script", json_string(script ? script : ""));
+    if (dry) {
+        json_object_set(obj, "script", json_string(script ? script : ""));
+        if (dpi_json) {
+            char *perr = NULL;
+            json_value_t *pj = json_parse(dpi_json, strlen(dpi_json), &perr);
+            free(perr);
+            if (pj) json_object_set(obj, "dpi_policy", pj);
+            else json_object_set(obj, "dpi_policy_text", json_string(dpi_json));
+            json_object_set(obj, "dpi_policy_checksum",
+                            json_string(dpi_sha ? dpi_sha : ""));
+        }
+    }
     json_object_set(obj, "set_diffs", set_diffs ? set_diffs : json_array());
     if (ret != 0) {
         json_object_set(obj, "error", json_string(apply_err ? apply_err : "nft apply failed"));
@@ -643,9 +690,15 @@ static int handle_apply(http_request_t *req, http_response_t *res, void *ud) {
             json_object_set(obj, "warning",
                             json_string("apply succeeded but history snapshot was not recorded"));
         }
+        if (dpi_json && dpi_write_policy_artifact(dpi_json) != 0) {
+            json_object_set(obj, "dpi_warning",
+                            json_string("apply succeeded but /var/lib/nftmc/dpi/dpi_policy.json was not written"));
+        }
     }
     json_free(cur_doc);
     free(script);
+    free(dpi_json);
+    free(dpi_sha);
     return http_response_json(res, ret == 0 ? 200 : 500, obj);
 }
 
@@ -714,7 +767,7 @@ static int handle_rollback(http_request_t *req, http_response_t *res, void *ud) 
 
     char *script = NULL;
     char *verr = NULL;
-    int vrc = nft_validate_ruleset(pool, tid, &script, &verr);
+    int vrc = nft_validate_ruleset(pool, tid, &script, &verr, NULL);
     int ret = -1;
     int gate_refused = 0;
     const char *apply_err = NULL;

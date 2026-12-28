@@ -20,10 +20,14 @@
  *   {"type":"dpi","mode":"queue","queue_num":N}
  *       NFQUEUE steering; N is the queue number (0..65535).
  *   {"type":"dpi","mode":"tproxy","port":P,"bypass4":bool,"bypass6":bool}
- *       TPROXY steering to the local DPI listener; P is 1..65535. The optional
- *       bypass flags add `ip daddr != @tls_bypass4` / `ip6 daddr != @tls_bypass6`
- *       exclusions at compile time (the named sets must exist; they are
- *       system-owned from Milestone 2 on).
+ *       TPROXY steering to the local DPI listener; P is 1..65535. The
+ *       optional bypass flags name the `@tls_bypass4` / `@tls_bypass6`
+ *       exclusion sets (system-owned from Milestone 2 on). nft cannot
+ *       combine a header guard with tproxy in an inet rule, so the guard is
+ *       kernelised only in a matching ip/ip6 table; in inet (and for dual
+ *       guards) the exclusions ride in the policy artifact for userspace
+ *       enforcement until Milestone 2. A guard no family can express
+ *       (bypass4 in an ip6 table, dual guards outside inet) is rejected.
  *   {"type":"tls_inspect","mode":"inspect","sni":"*.example.com"}
  *   {"type":"tls_inspect","mode":"inspect","sni_regex":"^mail\\."}
  *   {"type":"tls_inspect","mode":"bypass"}
@@ -105,5 +109,80 @@ int dpi_gate_proto_min(void);
  * identity document on success.
  */
 int dpi_gate_probe(char *err, size_t errcap, json_value_t **info_out);
+
+/*
+ * ---------- split compilation (Milestone 1) ----------
+ *
+ * A rule carrying AST v2 statements compiles into two artifacts:
+ *
+ *  1. kernel steering text — v1 statements render normally; a `dpi`
+ *     statement becomes
+ *        queue:  ct mark set <mark> queue num <N> bypass
+ *        tproxy: [ip daddr != @tls_bypass4 | ip6 daddr != @tls_bypass6]
+ *                ct mark set <mark> tproxy to :<port> meta mark set 0x1
+ *     (the optional guard is kernelised only in a matching ip/ip6 table;
+ *     see the statement schema above).
+ *     tls_inspect/l7_match/quarantine are userspace-only and emit no kernel
+ *     text; a rule left without kernel statements renders as a comment-only
+ *     line (valid nft, keeps error attribution honest).
+ *
+ *  2. a DPI policy entry {mark, rule_id, table, chain, chain_id, statements}
+ *     where `statements` are the validated v2 statements verbatim — the
+ *     nftmc-dpi daemon consumes them.
+ *
+ * Steering marks are assigned deterministically per tenant: every rule
+ * carrying a v2 statement takes the next mark from NFTMC_DPI_MARK_MIN
+ * upward in render order (table id, chain id, index_in_chain, rule id), so
+ * the same ruleset always yields the same marks and the same policy
+ * document. See docs/FIREWALL-MARKS.md.
+ */
+
+/* nftmc-DPI TPROXY convention: packets stamped by the TPROXY path carry
+ * meta mark 0x1 (roadmap Milestone 1). Lower band — user rules may match it
+ * but should not; renderer enforcement is unchanged. */
+#define NFTMC_DPI_TPROXY_META_MARK 0x1u
+
+typedef struct {
+    int tenant_id;
+    unsigned long long next_mark; /* next steering mark to assign */
+    json_value_t *rules;          /* JSON_ARRAY: policy entries, mark order */
+    int empty;                    /* no entries added yet */
+} dpi_policy_t;
+
+void dpi_policy_init(dpi_policy_t *p, int tenant_id);
+
+/* Assign the next deterministic steering mark; 0 when the reserved band is
+ * exhausted (callers must treat that as a compile error). */
+unsigned long long dpi_policy_take_mark(dpi_policy_t *p);
+
+int dpi_policy_is_empty(const dpi_policy_t *p);
+
+/* Append a policy entry (ownership of `entry` transferred). */
+int dpi_policy_add_entry(dpi_policy_t *p, json_value_t *entry);
+
+/*
+ * Deterministic policy document + SHA-256 checksum (both caller-freed).
+ * The checksum covers the document serialized with the keys
+ * version, tenant_id, count, rules — in that order, checksum field excluded.
+ * Consumers verify by rebuilding that projection from the parsed document
+ * (JSON object key order is preserved by json_parse/json_stringify).
+ */
+int dpi_policy_finalize(const dpi_policy_t *p, char **json_out, char **sha256_out);
+
+void dpi_policy_free(dpi_policy_t *p);
+
+/*
+ * Compile one rule that carries AST v2 statements (see above). `steer_mark`
+ * is the mark assigned by dpi_policy_take_mark(); `table_family` drives the
+ * tproxy bypass-guard kernelisation; `policy` may be NULL (marks are then
+ * assigned but not recorded). Returns AST_OK or AST_ERR_*; invalid v2
+ * statements yield AST_ERR_INVALID with a message in err.
+ */
+int dpi_render_rule_split(json_value_t *rule, unsigned long long steer_mark,
+                          int rule_id, const char *table_name,
+                          const char *chain_name, int chain_id,
+                          const char *table_family,
+                          dpi_policy_t *policy,
+                          char *out, size_t cap, char *err, size_t errcap);
 
 #endif /* NFTMC_DPI_H */

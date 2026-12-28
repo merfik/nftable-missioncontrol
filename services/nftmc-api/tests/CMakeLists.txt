@@ -13,6 +13,11 @@ target_include_directories(test_dpi_gate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../
 target_link_libraries(test_dpi_gate PRIVATE nftmc_firewall nftmc_shared)
 add_test(NAME dpi_feature_gate COMMAND test_dpi_gate)
 
+add_executable(test_dpi_compile test_dpi_compile.c)
+target_include_directories(test_dpi_compile PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../modules/firewall)
+target_link_libraries(test_dpi_compile PRIVATE nftmc_firewall nftmc_shared)
+add_test(NAME dpi_split_compile COMMAND test_dpi_compile)
+
 add_executable(test_shared test_shared.c)
 target_link_libraries(test_shared PRIVATE nftmc_shared)
 add_test(NAME shared_helpers COMMAND test_shared)
