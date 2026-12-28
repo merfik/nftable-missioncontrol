@@ -84,11 +84,36 @@ static int rule_owned_by_tenant(MYSQL *conn, int rule_id, int tenant_id) {
 }
 
 /* Render-validate an AST expression before it is persisted. Uses the same
-   4096-byte budget as the apply-time renderer (nft.c render_rules_cb). */
+   4096-byte budget as the apply-time renderer (nft.c render_rules_cb).
+   AST v2 (DPI) statements are checked with the v2 validator instead of being
+   rendered — the split compiler turns them into steering at apply time; the
+   rule's v1 statements must still render. */
 static int expr_render_rc(const char *expr_str) {
     char rendered[4096];
     if (!expr_str) return AST_ERR_INVALID;
-    return ast_render_rule_json(expr_str, rendered, sizeof(rendered));
+    char *perr = NULL;
+    json_value_t *rule = json_parse(expr_str, strlen(expr_str), &perr);
+    free(perr);
+    if (!rule) return AST_ERR_INVALID;
+    int rc;
+    if (nftmc_ast_rule_has_v2(rule)) {
+        rc = nftmc_dpi_validate_rule(rule, rendered, sizeof(rendered));
+        if (rc == AST_OK) {
+            json_value_t *stmts = json_object_get(rule, "statements");
+            for (size_t i = 0; i < stmts->data.array.count && rc == AST_OK; i++) {
+                json_value_t *st = stmts->data.array.items[i];
+                if (nftmc_ast_stmt_is_v2(st)) continue;
+                char frag[2048];
+                size_t written = 0;
+                int src = ast_render_statement(st, frag, sizeof(frag), &written);
+                if (src != AST_OK) rc = src;
+            }
+        }
+    } else {
+        rc = ast_render_rule(rule, rendered, sizeof(rendered), NULL);
+    }
+    json_free(rule);
+    return rc;
 }
 
 /* Strictly parse a route id as a positive integer. */
@@ -458,6 +483,30 @@ static int handle_rules_render(http_request_t *req, http_response_t *res, void *
     const char *expr = json_get_string(result, "expr", NULL);
     const char *expr_raw = json_get_string(result, "expr_raw", NULL);
     const char *comment = json_get_string(result, "comment", NULL);
+
+    /*
+     * AST v2 (DPI) rules compile at apply time (kernel steering + policy
+     * entry, marks assigned per tenant); this quick preview only renders v1
+     * rules, so point at the dry-run instead of emitting a misleading text.
+     */
+    if (expr && *expr) {
+        char *perr = NULL;
+        json_value_t *rj = json_parse(expr, strlen(expr), &perr);
+        free(perr);
+        int has_v2 = rj && nftmc_ast_rule_has_v2(rj);
+        json_free(rj);
+        if (has_v2) {
+            json_value_t *obj = json_object();
+            json_object_set(obj, "success", json_bool(0));
+            json_object_set(obj, "nft", json_string(""));
+            json_object_set(obj, "error", json_string(
+                "AST v2 (DPI) rule: preview the compiled steering + DPI policy "
+                "with POST /firewall/apply {\"dry_run\":true}"));
+            json_free(result);
+            return http_response_json(res, 200, obj);
+        }
+    }
+
     char rendered[2048] = {0};
     int rrc = nft_render_rule_text(expr, expr_raw, comment, rendered, sizeof(rendered));
 
