@@ -192,6 +192,50 @@ int main(void) {
         NFTMC_DPI_MARK_MIN + 6, "inet",
         "tcp dport 443 accept");
 
+    /* ---------- terminal queue semantics ---------- */
+    expect_compile_fail(
+        "{\"statements\":[{\"type\":\"match\",\"left\":\"tcp dport\",\"right\":80},"
+        "{\"type\":\"dpi\",\"mode\":\"queue\",\"queue_num\":2},{\"type\":\"accept\"}]}",
+        NFTMC_DPI_MARK_MIN, "inet");
+    expect_compile_fail(
+        "{\"statements\":[{\"type\":\"dpi\",\"mode\":\"queue\",\"queue_num\":2},"
+        "{\"type\":\"dpi\",\"mode\":\"tproxy\",\"port\":8444}]}",
+        NFTMC_DPI_MARK_MIN, "inet");
+    /* tproxy is not terminal: statements may follow it */
+    expect_kernel_text(
+        "{\"statements\":[{\"type\":\"dpi\",\"mode\":\"tproxy\",\"port\":8444},"
+        "{\"type\":\"accept\"}]}",
+        NFTMC_DPI_MARK_MIN + 7, "inet",
+        "ct mark set 0x01000007 tproxy to :8444 meta mark set 0x1 accept");
+    {
+        /* userspace-only statement after terminal queue steering: allowed,
+         * the policy still describes the queued flow */
+        dpi_policy_t pt;
+        dpi_policy_init(&pt, 1);
+        json_value_t *r = parse(
+            "{\"statements\":[{\"type\":\"dpi\",\"mode\":\"queue\",\"queue_num\":1},"
+            "{\"type\":\"l7_match\",\"protocol\":\"http\",\"field\":\"host\","
+            "\"op\":\"==\",\"value\":\"x\"}]}");
+        char out[1024];
+        char err[256];
+        int rc = dpi_render_rule_split(r, NFTMC_DPI_MARK_MIN, 7, "tbl", "chn",
+                                       7, "inet", &pt, out, sizeof(out), err,
+                                       sizeof(err));
+        checks++;
+        if (rc != AST_OK ||
+            strcmp(out, "ct mark set 0x01000000 queue num 1 bypass") != 0) {
+            printf("FAIL: queue + userspace stmt: rc=%d out=%s err=%s\n",
+                   rc, out, err);
+            failures++;
+        }
+        json_value_t *e0 = pt.rules->data.array.items[0];
+        json_value_t *stv = json_object_get(e0, "statements");
+        expect_true(stv && stv->type == JSON_ARRAY && stv->data.array.count == 2,
+                    "queue rule policy keeps both statements");
+        json_free(r);
+        dpi_policy_free(&pt);
+    }
+
     /* ---------- rejections ---------- */
     expect_compile_fail(
         "{\"statements\":[{\"type\":\"dpi\",\"mode\":\"queue\",\"queue_num\":99999}]}",

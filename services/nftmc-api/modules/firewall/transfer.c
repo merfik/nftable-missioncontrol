@@ -330,9 +330,8 @@ static int handle_export(http_request_t *req, http_response_t *res, void *ud) {
         free(pj);
         free(sha);
         if (!doc) return http_response_text(res, 500, "DPI policy serialization failed");
-        int rc = http_response_json(res, 200, doc);
-        json_free(doc);
-        return rc;
+        /* http_response_json takes ownership of the document. */
+        return http_response_json(res, 200, doc);
     }
 
     json_value_t *doc = NULL;
