@@ -82,6 +82,15 @@ int transfer_validate_document(json_value_t *doc, char *err, size_t errcap) {
                 return -1;
             }
             const char *sname = json_get_string(set, "name", "");
+            /* Reserved system-set names never arrive via a document (exports
+               exclude system-owned sets); reject early => clean 400. The
+               import path keeps its own check as defense in depth. */
+            if (nft_set_name_is_system(sname)) {
+                snprintf(err, errcap,
+                         "tables[%zu].sets[%zu]: name \"%s\" is reserved for "
+                         "nftmc system-owned sets", i, s, sname);
+                return -1;
+            }
             for (size_t prev = 0; prev < s; prev++) {
                 json_value_t *ps = sets->data.array.items[prev];
                 if (ps && ps->type == JSON_OBJECT &&
