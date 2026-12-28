@@ -255,8 +255,9 @@ curl -H "Authorization: Bearer <token>" http://localhost/api/v1/health
 ## Uninstall
 
 ```bash
-# Run uninstaller
-sudo ./deploy/install.sh --uninstall
+# Run uninstaller (add --purge to also drop the database, the nftmc user
+# and /var/lib/nftmc)
+sudo ./deploy/uninstall.sh [--purge]
 
 # Or manually:
 systemctl stop nftmc-api
