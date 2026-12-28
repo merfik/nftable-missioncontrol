@@ -55,6 +55,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   appliances don't run nftmc), so the soak ran on the 3-node server fleet; full
   firewall rollout execution (apply→nftables) is a noted follow-up.
 
+### Security
+- **Bearer tokens are hashed at rest.** `sessions.id` now stores the SHA-256
+  hash of the bearer token instead of the token itself (`auth.c`), so a
+  database read can no longer be replayed as a valid session. `/auth/sessions`
+  returns a non-reversible 8-hex-digit `token_prefix` for display. Upgrade
+  migration `deploy/migrate_v15_sessions_hashed_tokens.sql` clears `sessions`
+  (plaintext tokens can never match a hash), so every client re-authenticates
+  after an upgrade.
+- **TOTP replay protection.** A code from a 30 s step that was already accepted
+  is rejected via `users.totp_last_used`; the login SELECT now fetches that
+  column (it was previously read as `0`, so the check never fired).
+- **Login rate limiting per account.** Failures are now counted per client IP
+  *and* per username (`u:<username>`), so rotating source IPs cannot brute-force
+  one account and one noisy IP cannot lock out every account.
+- **Rollout tenant scoping.** `GET /rollouts/{id}` and
+  `GET /rollouts/{id}/preview` scope their target joins by tenant
+  (`servers.tenant_id`), so another tenant's server names/endpoints can no
+  longer leak through a rollout owned by the caller. The previous bind used
+  type code `2` (string) for `int` parameters, which read past the arguments
+  and crashed the worker (SEGV / HTTP 502) — found and fixed under ASan.
+- **Backup/restore path confinement.** `valid_data_path()` resolves symlinks
+  and rejects escapes (`/var/lib/nftmc/evil -> /etc`), `..`, and paths whose
+  parent does not exist, while still allowing creation of new files under
+  `/var/lib/nftmc/`.
+- **Webhook SSRF closed at configuration time.** `POST/PUT /alert-channels`
+  now resolves the webhook host and rejects loopback/link-local targets
+  (previously only enforced at delivery time, so unusable channels could be
+  stored). Delivery still re-resolves and pins the address.
+- **mTLS revocation invalidates sessions.** `mtls.sh revoke` deletes the
+  affected user's sessions and `mtls.sh disable` deletes all of them, so a
+  revoked/disabled certificate cannot keep an existing session alive.
+- **No shipped default credential.** `deploy/schema.sql` no longer inserts the
+  well-known `admin`/`admin` row; `install.sh` creates the admin user with
+  `ADMIN_PASSWORD` or a generated random password (printed once).
+- **Replication user scope.** `replication.sh` creates the replication user for
+  `127.0.0.1` (the SSH tunnel endpoint) instead of `%`, and `promote` no longer
+  runs `RESET MASTER`.
+
+### Added
+- `deploy/tests/test-tenant-isolation.sh`: ctest-wired live smoke test that a
+  viewer/operator of one tenant cannot read or modify another tenant's tables,
+  chains, rules or audit log (C-01/H-04/H-07 regressions). Uses per-run unique
+  resource names and cleans up both tenants, so it is safely repeatable.
+- `deploy/tests/test-webhook-smoke.sh`: ctest-wired live smoke test that
+  webhook channels reject `http://`, loopback, link-local (169.254.169.254) and
+  IPv6-loopback targets, and that the API stays healthy afterwards.
+- CI `sanitizers` job (`.github/workflows/ci.yml`): builds and runs the unit
+  tests under AddressSanitizer and ThreadSanitizer; failures fail the job.
+- Terminal WebSocket opens are audited (`GET /api/v1/terminal` upgrade) so
+  interactive access is recorded like every other mutating request.
+
 ## [1.0.0] - 2026-12-27
 
 ### Added

@@ -45,3 +45,35 @@ jobs:
           else
             echo "node not available; skipping JS syntax check"
           fi
+
+  sanitizers:
+    name: Sanitizers (ASan + TSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libmariadb-dev libssl-dev
+
+      - name: Build with AddressSanitizer
+        run: |
+          cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS="-fsanitize=address -fno-omit-frame-pointer -g" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address"
+          cmake --build build-asan -j"$(nproc)"
+
+      - name: Run unit tests under ASan
+        run: ctest --test-dir build-asan --output-on-failure
+
+      - name: Build with ThreadSanitizer
+        run: |
+          cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -g" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+          cmake --build build-tsan -j"$(nproc)"
+
+      - name: Run unit tests under TSan
+        run: ctest --test-dir build-tsan --output-on-failure

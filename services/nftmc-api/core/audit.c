@@ -17,10 +17,17 @@
 #include <openssl/pem.h>
 #include <openssl/err.h>
 
-int audit_should_log(const char *method) {
-    return method &&
-           (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 ||
-            strcmp(method, "PATCH") == 0 || strcmp(method, "DELETE") == 0);
+int audit_should_log(const char *method, const char *path) {
+    /* Mutating methods are always audited. Additionally, terminal WebSocket
+       opens are security-relevant reads worth recording. */
+    if (method &&
+        (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 ||
+         strcmp(method, "PATCH") == 0 || strcmp(method, "DELETE") == 0))
+        return 1;
+    if (method && path && strcmp(method, "GET") == 0 &&
+        strncmp(path, "/api/v1/terminal", 16) == 0)
+        return 1;
+    return 0;
 }
 
 static const char *next_segment(const char **p, char *out, size_t cap) {
@@ -281,7 +288,7 @@ static void audit_write(db_pool_t *pool, int tenant_id, int user_id,
 void audit_request(http_request_t *req, int status, const char *response_body, void *user_data) {
     db_pool_t *pool = user_data;
     if (!req || !req->method || !req->path) return;
-    if (!audit_should_log(req->method)) return;
+    if (!audit_should_log(req->method, req->path)) return;
     /* 401s have no identity; login attempts are audited by the handler. */
     if (!req->session) return;
     if (strcmp(req->path, "/api/v1/auth/login") == 0) return;

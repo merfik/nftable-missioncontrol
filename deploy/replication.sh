@@ -291,9 +291,12 @@ EOF
     if [[ -z "$REPL_PASSWORD" ]]; then
         REPL_PASSWORD=$(openssl rand -hex 24)
     fi
-    sql -e "CREATE USER IF NOT EXISTS '${REPL_USER}'@'%' IDENTIFIED BY '${REPL_PASSWORD}';
-            ALTER USER '${REPL_USER}'@'%' IDENTIFIED BY '${REPL_PASSWORD}';
-            GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO '${REPL_USER}'@'%';
+    # All replication traffic arrives via the SSH tunnel bound to 127.0.0.1,
+    # so the replication user only needs access from localhost — not from any
+    # host (%).
+    sql -e "CREATE USER IF NOT EXISTS '${REPL_USER}'@'127.0.0.1' IDENTIFIED BY '${REPL_PASSWORD}';
+            ALTER USER '${REPL_USER}'@'127.0.0.1' IDENTIFIED BY '${REPL_PASSWORD}';
+            GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO '${REPL_USER}'@'127.0.0.1';
             FLUSH PRIVILEGES;"
     write_conf
     if command -v socat >/dev/null 2>&1; then
@@ -597,7 +600,6 @@ cmd_promote() {
             SET GLOBAL read_only=OFF;
             SET GLOBAL super_read_only=OFF;" 2>/dev/null || \
         sql -e "STOP SLAVE; RESET SLAVE ALL; SET GLOBAL read_only=OFF;"
-    sql -e "RESET MASTER;"
     set_replica_read_only 0
     vip_control set-priority 200
     ROLE="primary"

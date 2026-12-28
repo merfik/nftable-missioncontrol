@@ -11,8 +11,8 @@ All endpoints except `/health` and `/auth/login` require a Bearer token:
 Authorization: Bearer <token>
 ```
 
-Tokens are created by `POST /auth/login` (24 h expiry, one active session per
-user). Roles:
+Tokens are created by `POST /auth/login` (24 h expiry, multiple sessions per
+user are allowed). Roles:
 
 | Role | Permissions |
 |------|-------------|
@@ -25,7 +25,7 @@ user). Roles:
 **POST** `/auth/login`
 
 ```json
-{"username": "admin", "password": "admin"}
+{"username": "admin", "password": "<random-or-configured>"}
 ```
 
 **200:**
@@ -34,8 +34,10 @@ user). Roles:
 {"token": "64 hex chars", "user_id": 1, "username": "admin", "role": "admin", "tenant_id": 1, "expires_in": 86400}
 ```
 
-**401** invalid credentials, **429** too many attempts (5 failures per IP →
-15 minute lockout, `Retry-After: 900`).
+**401** invalid credentials, **429** too many attempts (rate-limited per IP and per account; `Retry-After: 900`).
+
+The installer generates a random admin password (printed once) unless
+`ADMIN_PASSWORD` is set. There is no shipped default credential.
 
 ### Logout
 

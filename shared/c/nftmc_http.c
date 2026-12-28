@@ -575,6 +575,10 @@ static void handle_client(http_server_t *srv, int client_fd) {
                     if (srv->routes[i].stream_handler) {
                         int hs = ws_handshake(client_fd, &req);
                         if (hs == 0) {
+                            /* Audit the WebSocket upgrade (terminal opens are
+                               security-relevant reads). */
+                            if (srv->audit_fn)
+                                srv->audit_fn(&req, 101, NULL, srv->audit_data);
                             stream_job_t *job = calloc(1, sizeof(*job));
                             http_request_t *treq = malloc(sizeof(*treq));
                             if (job && treq) {

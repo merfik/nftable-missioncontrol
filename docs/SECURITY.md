@@ -1,6 +1,6 @@
 # Security
 
-Security model of nftable-missioncontrol v0.4.x. For the rule-injection
+Security model of nftable-missioncontrol v1.0.0. For the rule-injection
 details see [ARCHITECTURE.md](ARCHITECTURE.md) and [MTLS.md](MTLS.md).
 
 ## Threat model
@@ -20,11 +20,21 @@ to the service account. Trust boundaries:
 
 - **Passwords**: PBKDF2-HMAC-SHA256, 100k iterations, 16-byte random salt,
   constant-time comparison. Stored as `pbkdf2-sha256$iter$salt$hash`.
-- **Sessions**: 32 random bytes (hex) from `/dev/urandom`, stored in
-  `sessions` with expiry (24 h), IP and user agent. Multiple sessions per
-  user; revoked on logout, password/role change and logout-all.
+- **Sessions**: 32 random bytes (hex) from `/dev/urandom`. The token itself is
+  only ever returned to the client; the database stores its SHA-256 hash in
+  `sessions.id`, so a DB read cannot be replayed as a bearer token. Rows carry
+  expiry (24 h), IP and user agent, and `/auth/sessions` exposes only a
+  non-reversible 8-hex-digit prefix for display. Multiple sessions per user;
+  revoked on logout, password/role change and logout-all. Upgrading from a
+  release that stored plaintext tokens invalidates every existing session
+  (`deploy/migrate_v15_sessions_hashed_tokens.sql` clears the table).
 - **Second factor (optional)**: TOTP (RFC 6238, HMAC-SHA1, 6 digits, 30 s,
-  ±1 step) with base32 secrets; required at login once activated.
+  ±1 step) with base32 secrets; required at login once activated. A code from
+  a 30 s step that was already accepted is rejected (`users.totp_last_used`),
+  so a captured code cannot be replayed within its validity window.
+- **Brute force**: login failures are rate-limited per client IP and per
+  account (5 attempts / 5 min window, 15 min lockout, `Retry-After: 900`), so
+  neither rotating source IPs nor a single noisy IP can lock out everyone.
 - **Client certificates (optional)**: nginx verifies certificates against a
   private CA (`mtls.sh`); the API maps the SHA-1 fingerprint to an active
   `client_certs` row. Only honoured when `mtls_enabled = true`. Plain HTTP

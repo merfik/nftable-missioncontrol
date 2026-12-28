@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash VARCHAR(255) NOT NULL,
   totp_secret VARCHAR(64),
   totp_enabled TINYINT NOT NULL DEFAULT 0,
-  role ENUM('admin','operator','viewer') DEFAULT 'viewer',
+  totp_last_used BIGINT NULL,
+  role ENUM('admin','operator','viewer') NOT NULL DEFAULT 'viewer',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uniq_user_tenant (tenant_id, username),
   FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE
@@ -481,10 +482,7 @@ CREATE TABLE IF NOT EXISTS alert_events (
 
 INSERT IGNORE INTO tenants (id, name) VALUES (1, 'default');
 
--- Default admin account, password "admin". Change it after installation:
---   nftmc-api --hash-password 'new-password'
---   UPDATE users SET password_hash='<hash>' WHERE username='admin';
-INSERT IGNORE INTO users (tenant_id, username, password_hash, role)
-VALUES (1, 'admin',
-        'pbkdf2-sha256$100000$7ce571f3a3bc759ee83c077b8119efea$ad7ca9e67de7c9cd9ccd99b7c31baadb69a1f4db888a925ec7743c19cb4be2d1',
-        'admin');
+-- No default admin credential is shipped. The installer (deploy/install.sh)
+-- creates the admin user with a random password (printed once) or with
+-- ADMIN_PASSWORD, then updates this row. Deploying schema.sql standalone
+-- leaves the admin user absent until the installer runs.

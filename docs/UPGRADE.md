@@ -62,6 +62,23 @@ Check the migration log and the applied set:
 sudo mariadb -u root nftmc -e "SELECT name, applied_at FROM schema_migrations ORDER BY id;"
 ```
 
+### Expected behaviour changes
+
+- **All sessions are invalidated.** Bearer tokens are now stored hashed
+  (`sessions.id` holds a SHA-256 digest), so `migrate_v15_sessions_hashed_tokens.sql`
+  clears the `sessions` table: every browser/CLI client must log in again after
+  the upgrade. This also applies to `mtls.sh revoke` (affected user) and
+  `mtls.sh disable` (everyone).
+- **The admin password is no longer `admin`.** `schema.sql` ships no default
+  credential; `install.sh` creates the admin user with `ADMIN_PASSWORD` or a
+  generated random password that is printed once. Rotate later with
+  `sudo deploy/updatepasswd.sh --user admin`.
+- **Webhook channels must be public HTTPS.** Channel create/update now rejects
+  `http://`, loopback and link-local targets (SSRF protection); delivery re-checks
+  and pins the resolved address.
+- **Rollout target listings are tenant-scoped.** A rollout can no longer reveal
+  another tenant's server names or endpoints.
+
 ## Rolling back
 
 - **Binary**: `install.sh` saves the previous binary as

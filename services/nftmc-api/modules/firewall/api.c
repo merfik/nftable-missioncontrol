@@ -10,7 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <errno.h>
 #include <unistd.h>
+#include <limits.h>
 
 /* Implemented in nft.c */
 extern int nft_validate_ruleset(db_pool_t *pool, int tenant_id, char **script_out, char **errmsg);
@@ -118,12 +120,37 @@ static int valid_policy(const char *p) {
     return strcmp(p, "accept") == 0 || strcmp(p, "drop") == 0;
 }
 
-/* Backup/restore is confined to the application data directory. */
+/* Backup/restore is confined to the application data directory. Symlinks are
+   resolved so a planted symlink cannot escape the data dir. For a path whose
+   leaf does not exist yet (backup creation), the existing parent directory is
+   resolved instead. */
 static int valid_data_path(const char *path) {
     if (!path || path[0] != '/') return 0;
     if (strncmp(path, "/var/lib/nftmc/", 15) != 0) return 0;
     if (strstr(path, "..") != NULL) return 0;
-    return 1;
+    char resolved[PATH_MAX];
+    if (realpath(path, resolved) != 0)
+        return strncmp(resolved, "/var/lib/nftmc/", 15) == 0;
+    if (errno != ENOENT) return 0;
+    /* Allow creating a new file under an existing, validated directory. */
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    char *slash = strrchr(tmp, '/');
+    if (!slash || slash == tmp) return 0;
+    *slash = '\0';
+    const char *base = slash + 1;
+    if (!*base) return 0;
+    char dir_resolved[PATH_MAX];
+    if (!realpath(tmp, dir_resolved)) return 0;
+    if (strncmp(dir_resolved, "/var/lib/nftmc", 14) != 0) return 0;
+    if (dir_resolved[14] != '\0' && dir_resolved[14] != '/') return 0;
+    size_t dlen = strlen(dir_resolved);
+    size_t blen = strlen(base);
+    if (dlen + 1 + blen + 1 > sizeof(resolved)) return 0;
+    memcpy(resolved, dir_resolved, dlen);
+    resolved[dlen] = '/';
+    memcpy(resolved + dlen + 1, base, blen + 1);
+    return strncmp(resolved, "/var/lib/nftmc/", 15) == 0;
 }
 
 static const char *ast_error_message(int rc) {

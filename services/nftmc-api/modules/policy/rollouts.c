@@ -684,10 +684,10 @@ static int handle_rollouts_get(http_request_t *req, http_response_t *res, void *
 
     MYSQL_STMT *tstmt = db_prepare(conn,
         "SELECT t.id,t.server_id,t.is_canary,t.status,t.error,t.started_at,t.finished_at,"
-        "s.name,s.endpoint FROM rollout_targets t LEFT JOIN servers s ON s.id=t.server_id "
+        "s.name,s.endpoint FROM rollout_targets t LEFT JOIN servers s ON s.id=t.server_id AND s.tenant_id=? "
         "WHERE t.rollout_id=? ORDER BY t.is_canary DESC,t.id");
     json_value_t *targets = NULL;
-    int trc = tstmt ? db_stmt_query(tstmt, &targets, 1, &id) : -1;
+    int trc = tstmt ? db_stmt_query(tstmt, &targets, 1, &tid, 1, &id) : -1;
     if (tstmt) db_stmt_close(tstmt);
     db_pool_release(pool, conn);
     if (trc != 0) { json_free(row); json_free(targets); return http_response_text(res, 500, "DB query failed"); }
@@ -712,9 +712,9 @@ static int handle_rollouts_preview(http_request_t *req, http_response_t *res, vo
     if (!conn) { json_free(payload); return http_response_text(res, 500, "DB unavailable"); }
     MYSQL_STMT *stmt = db_prepare(conn,
         "SELECT t.server_id,t.is_canary,s.name,s.endpoint FROM rollout_targets t "
-        "LEFT JOIN servers s ON s.id=t.server_id WHERE t.rollout_id=? ORDER BY t.is_canary DESC,t.id");
+        "LEFT JOIN servers s ON s.id=t.server_id AND s.tenant_id=? WHERE t.rollout_id=? ORDER BY t.is_canary DESC,t.id");
     json_value_t *rows = NULL;
-    int rc = stmt ? db_stmt_query(stmt, &rows, 1, &id) : -1;
+    int rc = stmt ? db_stmt_query(stmt, &rows, 1, &tid, 1, &id) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0 || !rows || rows->type != JSON_ARRAY) {

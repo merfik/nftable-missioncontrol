@@ -165,11 +165,13 @@ int main(void) {
     expect_describe("DELETE", "/api/v1/users/7", "delete", "user", "7");
     expect_describe("GET", "/api/v1/audit", "GET", "audit", "");
 
-    check(audit_should_log("POST") == 1, "audit POST");
-    check(audit_should_log("PUT") == 1, "audit PUT");
-    check(audit_should_log("DELETE") == 1, "audit DELETE");
-    check(audit_should_log("GET") == 0, "no audit GET");
-    check(audit_should_log(NULL) == 0, "no audit NULL method");
+    check(audit_should_log("POST", "/api/v1/x") == 1, "audit POST");
+    check(audit_should_log("PUT", "/api/v1/x") == 1, "audit PUT");
+    check(audit_should_log("DELETE", "/api/v1/x") == 1, "audit DELETE");
+    check(audit_should_log("GET", "/api/v1/metrics") == 0, "no audit unauthenticated metrics GET");
+    check(audit_should_log("GET", "/api/v1/terminal") == 1, "audit terminal GET");
+    check(audit_should_log("GET", "/api/v1/tables") == 0, "no audit GET tables");
+    check(audit_should_log(NULL, "/api/v1/x") == 0, "no audit NULL method");
 
     /* ---- Client IP extraction ---- */
     {

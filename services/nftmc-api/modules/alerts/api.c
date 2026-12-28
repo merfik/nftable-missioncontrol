@@ -3,8 +3,10 @@
 #include "alerts.h"
 #include "cluster.h"
 #include "nftmc_json.h"
+#include "nftmc_http_client.h"
 #include <ctype.h>
 #include <limits.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -224,6 +226,14 @@ static int validate_channel(const char *name, const char *kind, const char *targ
         if (nftmc_url_parse(target, host, sizeof(host), &port, &tls,
                             path, sizeof(path), perr, sizeof(perr)) != 0) {
             snprintf(err, errcap, "Invalid webhook URL");
+            return -1;
+        }
+        /* Resolve and reject loopback/link-local targets at creation time so
+           an unusable channel can never be stored. Delivery re-checks and
+           pins the address (SSRF protection). */
+        char pinned_ip[INET6_ADDRSTRLEN];
+        if (nftmc_resolve_public_host(host, pinned_ip, sizeof(pinned_ip),
+                                      err, errcap) != 0) {
             return -1;
         }
     }

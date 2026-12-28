@@ -30,6 +30,7 @@ MIGRATIONS=(
     migrate_v12_threat_feeds.sql
     migrate_v13_rollout_auto_rollback.sql
     migrate_v14_audit_hash_chain.sql
+    migrate_v15_sessions_hashed_tokens.sql
 )
 
 log() { printf '\033[0;32m[INFO]\033[0m %s\n' "$*"; }

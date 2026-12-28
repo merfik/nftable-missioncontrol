@@ -93,7 +93,7 @@ ADMINS=$(mariadb -N -B -u root nftmc -e "SELECT COUNT(*) FROM users WHERE userna
 if [[ "$ADMINS" -ge 1 ]]; then
     ok "admin account exists"
 else
-    bad "no admin account (apply deploy/schema.sql)"
+    bad "no admin account (run deploy/install.sh; schema.sql ships no default credential)"
 fi
 
 UNIQ=$(mariadb -N -B -u root -e "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='nftmc' AND table_name='sessions' AND index_name='uniq_sessions_user'" 2>/dev/null || echo 1)

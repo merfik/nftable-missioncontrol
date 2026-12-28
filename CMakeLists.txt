@@ -32,3 +32,13 @@ endif()
 # C unit tests; no root or network required).
 add_test(NAME deploy-vip-control
          COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/deploy/tests/test-vip-control.sh")
+
+# Tenant-isolation smoke test: requires a running nftmc-api + MariaDB and two
+# admin tokens (NFTMC_TOKEN_A/NFTMC_TOKEN_B); skipped gracefully otherwise.
+add_test(NAME deploy-tenant-isolation
+         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/deploy/tests/test-tenant-isolation.sh")
+
+# Webhook SSRF-protection smoke test (C-02 regression): requires a running
+# nftmc-api + MariaDB and an admin token (NFTMC_TOKEN); skipped otherwise.
+add_test(NAME deploy-webhook-smoke
+         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/deploy/tests/test-webhook-smoke.sh")

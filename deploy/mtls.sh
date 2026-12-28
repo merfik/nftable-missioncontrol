@@ -123,7 +123,13 @@ case "$cmd" in
         set_config_flag false
         nginx -t && systemctl reload nginx
         systemctl restart nftmc-api
-        log_info "mTLS disabled (password login unaffected)."
+        # Invalidate all sessions: certificate-authenticated sessions can no
+        # longer be validated (nginx stops verifying client certs), so every
+        # client must re-authenticate (password login is unaffected).
+        if table_exists; then
+            db_root "$DB" -e "DELETE FROM sessions"
+        fi
+        log_info "mTLS disabled (password login unaffected; all sessions invalidated)."
         ;;
     status)
         require_root "$@"
@@ -200,7 +206,17 @@ case "$cmd" in
             ROWS=$(db_root -N -B "$DB" -e "UPDATE client_certs SET revoked=1 WHERE fingerprint='$FP'; SELECT ROW_COUNT();")
         fi
         [[ "$ROWS" == "1" ]] || die "No certificate matched '$IDENT'"
-        log_info "Certificate revoked."
+        # Invalidate all sessions for the affected user so they must re-authenticate.
+        if [[ "$IDENT" =~ ^[0-9]+$ ]]; then
+            USER_ID=$(db_root -N -B "$DB" -e "SELECT user_id FROM client_certs WHERE id=$IDENT" 2>/dev/null || true)
+        else
+            FP=$(echo "$IDENT" | tr -d ':' | tr 'A-F' 'a-f')
+            USER_ID=$(db_root -N -B "$DB" -e "SELECT user_id FROM client_certs WHERE fingerprint='$FP'" 2>/dev/null || true)
+        fi
+        if [[ "$USER_ID" =~ ^[0-9]+$ && "$USER_ID" != "0" ]]; then
+            db_root "$DB" -e "DELETE FROM sessions WHERE user_id=$USER_ID"
+        fi
+        log_info "Certificate revoked; user sessions invalidated."
         ;;
     list)
         require_root "$@"

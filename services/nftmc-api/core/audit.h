@@ -6,8 +6,9 @@
 #include "nftmc_db.h"
 #include "nftmc_http.h"
 
-/* 1 for mutating methods (POST/PUT/PATCH/DELETE). */
-int audit_should_log(const char *method);
+/* 1 for mutating methods (POST/PUT/PATCH/DELETE) plus terminal WebSocket
+   opens (security-relevant reads). */
+int audit_should_log(const char *method, const char *path);
 
 /* Derive audit fields from method+path (pure). */
 void audit_describe(const char *method, const char *path,

@@ -191,6 +191,7 @@ MIGRATIONS=(
     migrate_v12_threat_feeds.sql
     migrate_v13_rollout_auto_rollback.sql
     migrate_v14_audit_hash_chain.sql
+    migrate_v15_sessions_hashed_tokens.sql
 )
 for migration in "${MIGRATIONS[@]}"; do
     APPLIED=$(mariadb -u root nftmc -N -B -e \
@@ -313,17 +314,28 @@ fi
 # Never leave the well-known admin/admin credential in place: use
 # ADMIN_PASSWORD when provided, otherwise generate a strong random password
 # and print it exactly once.
+#
+# schema.sql ships no default credential, so the admin row is created here if
+# missing (fresh install) and only the hash is replaced on upgrades. Old
+# sessions are dropped whenever the password changes.
 GENERATED_PW=""
+set_admin_password() {
+    local hash="$1"
+    mariadb -u root nftmc -e "INSERT INTO users (tenant_id,username,password_hash,role)
+        VALUES (1,'admin','$hash','admin')
+        ON DUPLICATE KEY UPDATE password_hash=VALUES(password_hash), role='admin';
+        DELETE FROM sessions;"
+}
 if [[ -n "${ADMIN_PASSWORD:-}" ]]; then
     log_info "Setting admin password from ADMIN_PASSWORD..."
     # stdin, not argv: process arguments are world-readable via /proc.
     HASH=$(printf '%s' "$ADMIN_PASSWORD" | /opt/nftmc/bin/nftmc-api --hash-password-stdin)
-    mariadb -u root nftmc -e "UPDATE users SET password_hash='$HASH' WHERE username='admin'; DELETE FROM sessions;"
+    set_admin_password "$HASH"
 else
     GENERATED_PW=$(openssl rand -hex 12)
     log_warn "ADMIN_PASSWORD not set: generating a random admin password."
     HASH=$(printf '%s' "$GENERATED_PW" | /opt/nftmc/bin/nftmc-api --hash-password-stdin)
-    mariadb -u root nftmc -e "UPDATE users SET password_hash='$HASH' WHERE username='admin'; DELETE FROM sessions;"
+    set_admin_password "$HASH"
 fi
 
 # ---------- TLS ----------

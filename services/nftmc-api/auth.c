@@ -5,6 +5,7 @@
 #include "ratelimit.h"
 #include "nftmc_password.h"
 #include "nftmc_totp.h"
+#include "nftmc_sha256.h"
 #include <ctype.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -19,6 +20,10 @@
 static int g_mtls_enabled = 0;
 /* Bounded, fixed-size login failure table shared by request workers. */
 static rate_limiter_t g_login_limiter;
+/* Per-account failure table: stops an attacker from locking out all IPs
+   while brute-forcing one username, and stops one username from being
+   brute-forced from many IPs. */
+static rate_limiter_t g_login_limiter_user;
 static pthread_mutex_t g_login_mutex = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic unsigned long g_login_failures = 0;
 static _Atomic unsigned long g_login_rate_limited = 0;
@@ -50,9 +55,26 @@ static void random_token(char *out, size_t cap) {
     out[64] = '\0';
 }
 
+/* Hash a bearer token before it is stored or compared, so the database never
+   holds a plaintext session token. Returns 0 on success. */
+static int hash_token(const char *token, char *out, size_t cap) {
+    if (!token || !out || cap < 65) return -1;
+    return nftmc_sha256_hex(token, strlen(token), out, cap);
+}
+
+/* Return a short, non-reversible prefix of a token hash for display. */
+static void token_prefix(const char *token_hash, char *out, size_t cap) {
+    if (!token_hash || !out || cap == 0) { if (cap) out[0] = '\0'; return; }
+    size_t n = strlen(token_hash);
+    if (n < 8) { snprintf(out, cap, "%s", token_hash); return; }
+    snprintf(out, cap, "%.*s…", 8, token_hash);
+}
+
 int auth_verify_token(db_pool_t *pool, const char *token, json_value_t **session) {
     if (!token || !session) return -1;
     *session = NULL;
+    char token_hash[65];
+    if (hash_token(token, token_hash, sizeof(token_hash)) != 0) return -1;
     MYSQL *conn = db_pool_acquire(pool);
     if (!conn) return -1;
     MYSQL_STMT *stmt = db_prepare(conn,
@@ -60,7 +82,9 @@ int auth_verify_token(db_pool_t *pool, const char *token, json_value_t **session
         "FROM sessions s JOIN users u ON u.id=s.user_id "
         "WHERE s.id=? AND s.expires_at > NOW()");
     json_value_t *result = NULL;
-    int rc = stmt ? db_stmt_query_single(stmt, &result, 2, &token) : -1;
+    /* bind_param expects char**; use a char* so &tok is char** (not char(*)[N]). */
+    char *tok = token_hash;
+    int rc = stmt ? db_stmt_query_single(stmt, &result, 2, &tok) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc == 0 && result && result->type != JSON_NULL) {
@@ -73,6 +97,8 @@ int auth_verify_token(db_pool_t *pool, const char *token, json_value_t **session
 
 int auth_create_session(db_pool_t *pool, int user_id, int tenant_id, const char *token, int ttl_hours) {
     if (!token) return -1;
+    char token_hash[65];
+    if (hash_token(token, token_hash, sizeof(token_hash)) != 0) return -1;
     MYSQL *conn = db_pool_acquire(pool);
     if (!conn) return -1;
     MYSQL_STMT *stmt = db_prepare(conn,
@@ -81,7 +107,7 @@ int auth_create_session(db_pool_t *pool, int user_id, int tenant_id, const char 
         "ON DUPLICATE KEY UPDATE id=VALUES(id), expires_at=VALUES(expires_at)");
     int ret = -1;
     if (stmt) {
-        const char *tok = token;
+        const char *tok = token_hash;
         ret = db_stmt_exec(stmt, 2, &tok, 1, &user_id, 1, &tenant_id, 1, &ttl_hours);
         db_stmt_close(stmt);
     }
@@ -91,11 +117,14 @@ int auth_create_session(db_pool_t *pool, int user_id, int tenant_id, const char 
 
 void auth_delete_session(db_pool_t *pool, const char *token) {
     if (!token) return;
+    char token_hash[65];
+    if (hash_token(token, token_hash, sizeof(token_hash)) != 0) return;
     MYSQL *conn = db_pool_acquire(pool);
     if (!conn) return;
     MYSQL_STMT *stmt = db_prepare(conn, "DELETE FROM sessions WHERE id=?");
     if (stmt) {
-        db_stmt_exec(stmt, 2, &token);
+        char *tok = token_hash;
+        db_stmt_exec(stmt, 2, &tok);
         db_stmt_close(stmt);
     }
     db_pool_release(pool, conn);
@@ -109,7 +138,7 @@ int auth_login(db_pool_t *pool, const char *username, const char *password,
     MYSQL *conn = db_pool_acquire(pool);
     if (!conn) return -1;
     MYSQL_STMT *stmt = db_prepare(conn,
-        "SELECT id, tenant_id, username, password_hash, role, totp_secret, totp_enabled "
+        "SELECT id, tenant_id, username, password_hash, role, totp_secret, totp_enabled, totp_last_used "
         "FROM users WHERE username=? LIMIT 1");
     json_value_t *row = NULL;
     int rc = stmt ? db_stmt_query_single(stmt, &row, 2, &username) : -1;
@@ -142,6 +171,24 @@ int auth_login(db_pool_t *pool, const char *username, const char *password,
     }
     int user_id = atoi(json_get_string(row, "id", "0"));
     int tenant_id = atoi(json_get_string(row, "tenant_id", "0"));
+
+    /* TOTP replay protection: reject a code from a time step already used. */
+    if (atoi(json_get_string(row, "totp_enabled", "0")) != 0) {
+        long long last_used = atoll(json_get_string(row, "totp_last_used", "0"));
+        long long now_step = (long long)time(NULL) / 30;
+        if (last_used > 0 && now_step <= last_used) {
+            json_free(row);
+            db_pool_release(pool, conn);
+            return -1;
+        }
+        MYSQL_STMT *upd = db_prepare(conn,
+            "UPDATE users SET totp_last_used=? WHERE id=?");
+        if (upd) {
+            long long step = now_step;
+            db_stmt_exec(upd, 3, &step, 1, &user_id);
+            db_stmt_close(upd);
+        }
+    }
     const char *name = json_get_string(row, "username", "");
     const char *role = json_get_string(row, "role", "viewer");
     char token[65];
@@ -156,8 +203,15 @@ int auth_login(db_pool_t *pool, const char *username, const char *password,
             "INSERT INTO sessions (id, user_id, tenant_id, ip, user_agent, expires_at) "
             "VALUES (?,?,?,?,?, DATE_ADD(NOW(), INTERVAL ? HOUR))");
         if (ins) {
+            char token_hash[65];
             int ttl = SESSION_TTL_HOURS;
-            const char *tok = token;
+            if (hash_token(token, token_hash, sizeof(token_hash)) != 0) {
+                db_stmt_close(ins);
+                json_free(row);
+                db_pool_release(pool, conn);
+                return -1;
+            }
+            const char *tok = token_hash;
             const char *ip_val = (ip && *ip) ? ip : NULL;
             const char *ua_val = (user_agent && *user_agent) ? user_agent : NULL;
             if (db_stmt_exec(ins, 2, &tok, 1, &user_id, 1, &tenant_id,
@@ -364,6 +418,20 @@ int handle_auth_login(http_request_t *req, http_response_t *res, void *ud) {
     const char *password = json_get_string(req->json, "password", "");
     if (!*username || !*password) return http_response_text(res, 400, "username and password required");
 
+    /* Per-account limiter: keyed by username so a single username cannot be
+       brute-forced from many IPs, and one IP cannot lock out every account. */
+    char user_key[128];
+    snprintf(user_key, sizeof(user_key), "u:%s", username);
+    pthread_mutex_lock(&g_login_mutex);
+    limited = rate_limiter_check(&g_login_limiter_user, user_key, now) != 0;
+    pthread_mutex_unlock(&g_login_mutex);
+    if (limited) {
+        atomic_fetch_add_explicit(&g_login_rate_limited, 1, memory_order_relaxed);
+        audit_login_attempt(pool, req, username, 0, 1, 429);
+        http_response_set_header(res, "Retry-After", "900");
+        return http_response_text(res, 429, "Too many login attempts for this account, try again later");
+    }
+
     const char *user_agent = http_get_header(req, "User-Agent");
     char ua_buf[256];
     if (user_agent) {
@@ -378,6 +446,7 @@ int handle_auth_login(http_request_t *req, http_response_t *res, void *ud) {
         atomic_fetch_add_explicit(&g_login_failures, 1, memory_order_relaxed);
         pthread_mutex_lock(&g_login_mutex);
         rate_limiter_fail(&g_login_limiter, ip, now);
+        rate_limiter_fail(&g_login_limiter_user, user_key, now);
         pthread_mutex_unlock(&g_login_mutex);
         audit_login_attempt(pool, req, username, 0, 1, 401);
         if (lrc == -2) {
@@ -390,6 +459,7 @@ int handle_auth_login(http_request_t *req, http_response_t *res, void *ud) {
     }
     pthread_mutex_lock(&g_login_mutex);
     rate_limiter_success(&g_login_limiter, ip);
+    rate_limiter_success(&g_login_limiter_user, user_key);
     pthread_mutex_unlock(&g_login_mutex);
     audit_login_attempt(pool, req, username,
                         (int)json_get_number(out, "user_id", 0),
@@ -435,7 +505,10 @@ int handle_auth_sessions(http_request_t *req, http_response_t *res, void *ud) {
         for (size_t i = 0; i < result->data.array.count; i++) {
             json_value_t *item = result->data.array.items[i];
             const char *id = json_get_string(item, "id", "");
+            char prefix[16];
+            token_prefix(id, prefix, sizeof(prefix));
             json_object_set(item, "current", json_bool(current_id && strcmp(id, current_id) == 0));
+            json_object_set(item, "token_prefix", json_string(prefix));
         }
     }
     return http_response_json(res, 200, result);
