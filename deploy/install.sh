@@ -193,6 +193,7 @@ MIGRATIONS=(
     migrate_v13_rollout_auto_rollback.sql
     migrate_v14_audit_hash_chain.sql
     migrate_v15_sessions_hashed_tokens.sql
+    migrate_v16_dpi_system_sets.sql
 )
 for migration in "${MIGRATIONS[@]}"; do
     APPLIED=$(mariadb -u root nftmc -N -B -e \

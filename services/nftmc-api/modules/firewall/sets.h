@@ -23,6 +23,18 @@ int nft_set_type_is_valid(const char *type);
 int nft_set_name_is_valid(const char *name);
 
 /*
+ * Names reserved for nftmc system-owned sets (ROADMAP-2.0 Milestone 2). The
+ * nftmc-dpi quarantine feedback loop manages these sets (timed elements,
+ * own audit trail); the tenant set API never mutates them and transfer
+ * documents/exports exclude them. System-owned rows carry nft_sets.system_owned.
+ */
+#define NFTMC_DPI_QUARANTINE_SET4 "dpi_quarantine4"
+#define NFTMC_DPI_QUARANTINE_SET6 "dpi_quarantine6"
+
+/* True when `name` is reserved for an nftmc system-owned set. */
+int nft_set_name_is_system(const char *name);
+
+/*
  * Normalize comma/space separated set flags into canonical order. Allowed
  * flags are `interval` and `timeout`; output is "interval,timeout" or "".
  * Returns 0 on success, -1 for unknown flags or a short buffer.

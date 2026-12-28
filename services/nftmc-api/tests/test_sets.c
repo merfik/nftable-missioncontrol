@@ -790,6 +790,19 @@ int main(void) {
     expect_rule("{\"statements\":[{\"type\":\"match\",\"left\":\"ip saddr\",\"right\":"
                 "{\"@set\":null}}]}", AST_ERR_INVALID, NULL);
 
+    /* System-owned set name reservation (ROADMAP-2.0 Milestone 2). */
+    check(nft_set_name_is_system("dpi_quarantine4"), "dpi_quarantine4 is system");
+    check(nft_set_name_is_system("dpi_quarantine6"), "dpi_quarantine6 is system");
+    check(!nft_set_name_is_system("dpi_quarantine5"), "dpi_quarantine5 is not system");
+    check(!nft_set_name_is_system("quarantine4"), "quarantine4 is not system");
+    check(!nft_set_name_is_system("dpi_quarantine4x"), "suffix variant is not system");
+    check(!nft_set_name_is_system("DPI_QUARANTINE4"), "case-sensitive");
+    check(!nft_set_name_is_system(""), "empty is not system");
+    check(!nft_set_name_is_system(NULL), "NULL is not system");
+    /* Reserved names stay valid nft identifiers (the system flow creates
+       them; only tenant mutations are refused). */
+    check(nft_set_name_is_valid("dpi_quarantine4"), "reserved name is a valid nft id");
+
     printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

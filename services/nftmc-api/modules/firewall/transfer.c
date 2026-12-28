@@ -188,10 +188,16 @@ static json_value_t *export_rules(MYSQL *conn, int chain_id, int tenant_id) {
 
 static json_value_t *export_sets(MYSQL *conn, int table_id, int tenant_id) {
     json_value_t *arr = json_array();
+    /* System-owned sets (nft_sets.system_owned) stay out of transfer
+       documents: rollouts, rollbacks and set diffs never see or move them
+       (ROADMAP-2.0 Milestone 2 — the nftmc-dpi quarantine sets are
+       node-local operational state, not tenant configuration). */
     MYSQL_STMT *stmt = db_prepare(conn,
         "SELECT s.id,s.name,s.type,s.flags,s.timeout_secs,s.revision FROM nft_sets s "
         "JOIN nft_tables t ON t.id=s.table_id "
-        "WHERE s.table_id=? AND t.tenant_id=? ORDER BY s.name ASC, s.id ASC");
+        "WHERE s.table_id=? AND t.tenant_id=? "
+        "AND (s.system_owned IS NULL OR s.system_owned='') "
+        "ORDER BY s.name ASC, s.id ASC");
     json_value_t *rows = NULL;
     if (!stmt || db_stmt_query(stmt, &rows, 1, &table_id, 1, &tenant_id) != 0 ||
         !rows || rows->type != JSON_ARRAY) {
@@ -497,6 +503,17 @@ static int import_sets(MYSQL *conn, int table_id, json_value_t *sets,
             return -1;
         }
         const char *name = json_get_string(set, "name", "");
+        /* Defense in depth: reserved system-set names never arrive via a
+           transfer document (exports exclude them; tenants cannot create
+           them). Reject rather than silently skip — a document carrying one
+           is malformed or hostile. */
+        if (nft_set_name_is_system(name)) {
+            snprintf(err, errcap,
+                     "set %zu: name \"%s\" is reserved for nftmc system-owned sets",
+                     i, name);
+            json_free(norm_elems);
+            return -1;
+        }
         const char *type = json_get_string(set, "type", "");
         char *flags_p = flags;
 

@@ -61,12 +61,12 @@ static int fetch_set_row(MYSQL *conn, int set_id, int tenant_id, int lock,
                          json_value_t **row_out) {
     if (row_out) *row_out = NULL;
     const char *sql = lock
-        ? "SELECT s.id,s.table_id,s.name,s.type,s.flags,s.timeout_secs,s.revision,"
-          "s.render_error,s.created_at,s.updated_at "
+        ? "SELECT s.id,s.table_id,s.name,s.type,s.flags,s.timeout_secs,s.system_owned,"
+          "s.revision,s.render_error,s.created_at,s.updated_at "
           "FROM nft_sets s JOIN nft_tables t ON t.id=s.table_id "
           "WHERE s.id=? AND t.tenant_id=? FOR UPDATE"
-        : "SELECT s.id,s.table_id,s.name,s.type,s.flags,s.timeout_secs,s.revision,"
-          "s.render_error,s.created_at,s.updated_at "
+        : "SELECT s.id,s.table_id,s.name,s.type,s.flags,s.timeout_secs,s.system_owned,"
+          "s.revision,s.render_error,s.created_at,s.updated_at "
           "FROM nft_sets s JOIN nft_tables t ON t.id=s.table_id "
           "WHERE s.id=? AND t.tenant_id=?";
     MYSQL_STMT *stmt = db_prepare(conn, sql);
@@ -79,6 +79,16 @@ static int fetch_set_row(MYSQL *conn, int set_id, int tenant_id, int lock,
     if (row_out) *row_out = row;
     else json_free(row);
     return 1;
+}
+
+/*
+ * True when a set row is system-owned (nft_sets.system_owned, ROADMAP-2.0
+ * Milestone 2): the nftmc-dpi quarantine sets are read-only for tenants —
+ * mutating endpoints refuse them, reads stay available.
+ */
+static int set_row_is_system(const json_value_t *row) {
+    const char *so = json_get_string((json_value_t *)row, "system_owned", "");
+    return so && *so;
 }
 
 /* Fetch elements ordered by value; with_ids includes the element row id. */
@@ -189,6 +199,8 @@ static json_value_t *format_set_row(const json_value_t *row,
     json_object_set(obj, "revision", json_number(json_get_number(r, "revision", 1)));
     const char *re = json_get_string(r, "render_error", NULL);
     json_object_set(obj, "render_error", (re && *re) ? json_string(re) : json_null());
+    const char *so = json_get_string(r, "system_owned", "");
+    json_object_set(obj, "system_owned", (so && *so) ? json_string(so) : json_null());
     if (elements_owned) {
         json_object_set(obj, "elements", elements_owned);
         json_object_set(obj, "element_count",
@@ -242,11 +254,24 @@ static int handle_sets_list(http_request_t *req, http_response_t *res, void *ud)
         db_pool_release(pool, conn);
         return http_response_text(res, 404, "Not found");
     }
-    MYSQL_STMT *stmt = db_prepare(conn,
-        "SELECT s.id,s.table_id,s.name,s.type,s.flags,s.timeout_secs,s.revision,"
-        "s.render_error,s.created_at,s.updated_at,"
-        "(SELECT COUNT(*) FROM nft_set_elements e WHERE e.set_id=s.id) AS element_count "
-        "FROM nft_sets s WHERE s.table_id=? ORDER BY s.name ASC, s.id ASC");
+    /*
+     * Tenant view (default): system-owned sets are excluded — they are
+     * operational state, not tenant configuration. ?system=true is the
+     * read-only view of the nftmc system-owned sets (ROADMAP-2.0 M2).
+     */
+    const char *qsys = http_get_query_param(req->query, "system");
+    int want_system = qsys && (strcmp(qsys, "1") == 0 || strcasecmp(qsys, "true") == 0);
+    MYSQL_STMT *stmt = db_prepare(conn, want_system
+        ? "SELECT s.id,s.table_id,s.name,s.type,s.flags,s.timeout_secs,s.system_owned,"
+          "s.revision,s.render_error,s.created_at,s.updated_at,"
+          "(SELECT COUNT(*) FROM nft_set_elements e WHERE e.set_id=s.id) AS element_count "
+          "FROM nft_sets s WHERE s.table_id=? AND s.system_owned<>'' "
+          "ORDER BY s.name ASC, s.id ASC"
+        : "SELECT s.id,s.table_id,s.name,s.type,s.flags,s.timeout_secs,s.system_owned,"
+          "s.revision,s.render_error,s.created_at,s.updated_at,"
+          "(SELECT COUNT(*) FROM nft_set_elements e WHERE e.set_id=s.id) AS element_count "
+          "FROM nft_sets s WHERE s.table_id=? AND (s.system_owned IS NULL OR s.system_owned='') "
+          "ORDER BY s.name ASC, s.id ASC");
     json_value_t *rows = NULL;
     int rc = stmt ? db_stmt_query(stmt, &rows, 1, &table_id) : -1;
     if (stmt) db_stmt_close(stmt);
@@ -279,6 +304,12 @@ static int handle_sets_create(http_request_t *req, http_response_t *res, void *u
     if (parse_id(req->route_params[0], &table_id) != 0)
         return http_response_text(res, 400, "Invalid table ID");
     if (!req->json) return http_response_text(res, 400, "Invalid JSON");
+
+    /* Reserved system-set names can never be tenant-created (M2 system-owned
+       sets — the nftmc-dpi quarantine flow provisions them). */
+    if (nft_set_name_is_system(json_get_string(req->json, "name", "")))
+        return http_response_text(res, 403,
+            "Set name is reserved for nftmc system-owned sets");
 
     char err[256] = "";
     char flags[NFT_SET_MAX_FLAGS_LEN + 1] = "";
@@ -416,6 +447,9 @@ static int handle_sets_update(http_request_t *req, http_response_t *res, void *u
     if (fr <= 0) {
         status = fr == 0 ? 404 : 500;
         msg = fr == 0 ? "Not found" : "DB query failed";
+    } else if (set_row_is_system(row)) {
+        status = 403;
+        msg = "System-owned set is read-only";
     } else if (fetch_set_elements(conn, id, 0, &existing_elems) != 0) {
         msg = "DB query failed";
     } else {
@@ -505,7 +539,12 @@ static int handle_sets_delete(http_request_t *req, http_response_t *res, void *u
     if (!conn) return http_response_text(res, 500, "DB unavailable");
     json_value_t *row = NULL;
     int fr = fetch_set_row(conn, id, tid, 0, &row);
+    int is_sys = fr > 0 && set_row_is_system(row);
     json_free(row);
+    if (is_sys) {
+        db_pool_release(pool, conn);
+        return http_response_text(res, 403, "System-owned set is read-only");
+    }
     if (fr <= 0) {
         db_pool_release(pool, conn);
         return http_response_text(res, fr == 0 ? 404 : 500,
@@ -591,6 +630,9 @@ static int handle_set_elements_create(http_request_t *req, http_response_t *res,
     if (fr <= 0) {
         status = fr == 0 ? 404 : 500;
         msg = fr == 0 ? "Not found" : "DB query failed";
+    } else if (set_row_is_system(row)) {
+        status = 403;
+        msg = "System-owned set is read-only";
     } else if (fetch_set_elements(conn, set_id, 0, &existing) != 0) {
         msg = "DB query failed";
     } else if (existing->data.array.count + incoming_count > NFT_SET_MAX_ELEMENTS) {
@@ -731,6 +773,9 @@ static int handle_set_elements_update(http_request_t *req, http_response_t *res,
     if (fr <= 0) {
         status = fr == 0 ? 404 : 500;
         msg = fr == 0 ? "Not found" : "DB query failed";
+    } else if (set_row_is_system(row)) {
+        status = 403;
+        msg = "System-owned set is read-only";
     } else {
         MYSQL_STMT *sel = db_prepare(conn,
             "SELECT elem_value,timeout_secs FROM nft_set_elements "
@@ -909,6 +954,9 @@ static int handle_set_elements_delete(http_request_t *req, http_response_t *res,
     if (fr <= 0) {
         status = fr == 0 ? 404 : 500;
         msg = fr == 0 ? "Not found" : "DB query failed";
+    } else if (set_row_is_system(row)) {
+        status = 403;
+        msg = "System-owned set is read-only";
     } else {
         MYSQL_STMT *del = db_prepare(conn,
             "DELETE FROM nft_set_elements WHERE id=? AND set_id=?");

@@ -31,6 +31,7 @@ MIGRATIONS=(
     migrate_v13_rollout_auto_rollback.sql
     migrate_v14_audit_hash_chain.sql
     migrate_v15_sessions_hashed_tokens.sql
+    migrate_v16_dpi_system_sets.sql
 )
 
 log() { printf '\033[0;32m[INFO]\033[0m %s\n' "$*"; }
