@@ -36,7 +36,13 @@ static pid_t spawn_fake_daemon(const char *path, const char *response, int respo
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+    if (strlen(path) >= sizeof(addr.sun_path)) {
+        printf("FAIL: socket path too long: %s\n", path);
+        failures++;
+        close(fd);
+        return -1;
+    }
+    memcpy(addr.sun_path, path, strlen(path) + 1);
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
         listen(fd, 4) != 0) {
         printf("FAIL: bind/listen %s\n", path);
