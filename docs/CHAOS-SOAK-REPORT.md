@@ -185,8 +185,75 @@ count.
 accurate audit growth under ~20 min of continuous feed-sync + fleet-management
 load. *Limitation:* this exercises feed-sync (fetch→revision) and fleet
 management; full firewall **rollout execution** (feed `apply` → canary rollout →
-nftables on the nodes) was not run — it requires server groups, the `feed.apply`
-approval gate, and node dataplane config — tracked as a follow-up in #12.
+nftables on the nodes) was not run at gate time — it was executed afterwards as
+the ROADMAP-2.0 Phase 0 follow-up, see the next section.
+
+## Multi-node firewall rollout execution (Phase 0 follow-up, 2026-12-28)
+
+The fleet-soak follow-up — a full `feed.apply` → canary rollout → live nftables
+verification across the 3-node fleet — was executed after the gate run, against
+the **promoted standby** (the lab's control plane at the time: `nftmc-panel`
+fenced/off after the Scenario runs, standby primary holding VIP 10.255.0.90).
+
+**Setup.** Server group `dc3-fleet` (mmr-a, srv-main-01, srv-main-02) and a
+clean `file`-kind feed `rollout-feed` (`/var/lib/nftmc/rollout-feed.txt`, three
+TEST-NET/benchmark ranges — 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 →
+named set `rollout_block` in `inet filter`). Rollout: manual mode, batch size 1,
+canary = mmr-a. (The first `feed.apply` against the soak feed was correctly
+rejected by the baseline builder — `overlapping intervals: 192.0.2.0/24 and
+192.0.2.10` — because the soak revisions contain a host inside a published
+range; the dedicated rollout feed avoids that.)
+
+**Attempt 1 — canary caught an enrolment gap (rollout #1, failed).** The first
+`feed.apply` → `start` failed on the canary with `export failed: HTTP 401`:
+the promoted standby's cluster client certificate was not enrolled on the
+nodes — each node's `client_certs` still held only the old panel's fingerprint
+(mTLS enrolment is per control-plane host; promotion does not carry it over).
+Health checks still showed the fleet "online" because `/api/v1/health` is
+unauthenticated, so the gap only surfaced on the first data-plane call. **The
+canary contained the failure before any other node was touched** — the rollout
+gate worked as designed.
+
+**Remediation — re-enrol the new primary over mTLS.** For each server id:
+generate a key + CSR on the control plane (`/etc/nftmc/cluster/<id>.key|.csr`,
+the same material `cluster.sh main add` produces), sign it on the node
+(`cluster.sh node accept <csr> main` — registers the SHA-1 fingerprint under
+the node's `cluster-main` user), then install the signed cert back on the
+control plane (`cluster.sh main install-cert <id> <crt>` — verifies the
+cert/key pair before installing). Verified: `/auth/me` with each client cert
+returns `cluster-main`/`admin` on all 3 nodes. The procedure is now documented
+in [HA-REPLICATION.md](HA-REPLICATION.md) §8 step 7.
+
+**Attempt 2 — full rollout (rollout #2, completed).** `feed.apply` (template
+v2) → `start`: canary mmr-a **applied** (16:12:08) → `advance` → srv-main-01
+**applied** (16:13:25) → `advance` → srv-main-02 **applied** (16:13:27) →
+**completed 3/3**, zero errors, no auto-rollback triggered.
+
+**Live verification (all 3 nodes).** `sudo nft list ruleset` is identical on
+mmr-a, srv-main-01 and srv-main-02:
+
+```
+table inet filter {
+	set rollout_block {
+		type ipv4_addr
+		flags interval
+		elements = { 192.0.2.0/24, 198.51.100.0/24,
+			     203.0.113.0/24 }
+	}
+}
+```
+
+- **Zero drift:** the live `firewall/export` SHA-256 on every node
+  (`3921b385…`) equals the control-plane `servers.config_checksum` baseline and
+  each node's `firewall_apply_history` snapshot — rollback points exist on
+  every node.
+- **Audit trail:** each node's `audit_log` records `import` + `apply`
+  (HTTP 200) from 10.255.0.21 (the control plane) as `cluster-main`, with
+  timestamps matching the rollout per target.
+
+**Result: PASS.** `feed.apply` → canary → advance → completed across the fleet,
+with live nftables verification, zero drift and per-node rollback snapshots.
+Closes the last #12 follow-up (ROADMAP-2.0 Phase 0 deliverable 1).
 
 ## Terminal reconnect (SLO #3)
 
@@ -239,6 +306,15 @@ moment of service recovery.
    on a *verified* fence in every case: refused when the fence could not be
    verified (Scenario 2), and the returning primary was kept fenced (Scenario 4).
    No split-brain and no duplicate writes were observed in any scenario.
+5. **Promotion does not carry node enrolment (found during the Phase 0 rollout
+   execution, 2026-12-28).** Nodes' `client_certs` hold per-panel-host
+   fingerprints, so after a promotion the new primary's first data-plane call
+   (rollout export/import) failed with HTTP 401 while cluster health checks
+   still reported the fleet online (`/api/v1/health` is unauthenticated). The
+   canary batch contained the failure; the fix is a documented post-promotion
+   re-enrolment of the new primary's cluster certificate on every node
+   (HA-REPLICATION.md §8 step 7). Possible hardening for later: a
+   data-plane-aware health probe, or a post-promotion enrolment check.
 
 ## Post-run lab state
 
@@ -246,6 +322,11 @@ The lab was restored after the run: `nftmc-panel` is the live primary again
 (read_only=0, VIP 10.255.0.90 healthy), `srv-standby-01` is a caught-up replica
 (read_only=1, IO/SQL Yes/Yes, 0 s behind), and the auto-failover watchdog is
 healthy with no stale fence hold.
+
+*(Superseded 2026-12-28: after the terminal-reconnect run the lab stayed in
+failover state — the promoted standby is the control plane at the VIP and
+`nftmc-panel` remains fenced/off under the watchdog's fence-hold. The Phase 0
+rollout execution above ran against that promoted standby.)*
 
 ## Sign-off
 
@@ -257,6 +338,9 @@ healthy with no stale fence hold.
 - [x] Returning primary stays fenced (Scenario 4)
 - [x] Probe gap metric + VIP silent-skip bugs fixed and regression-tested
 - [x] Scoped soak: stable RSS/FD + audit growth (see Soak section)
+- [x] Full multi-node firewall rollout executed post-gate (Phase 0 follow-up):
+      canary → completed 3/3, live nftables verified, zero drift, per-node
+      rollback snapshots (see rollout-execution section)
 - [x] WebSocket terminal reconnect ≤ 30 s — **measured 13.85 s** in a dedicated
       failover run (`deploy/terminal-probe.py`); harness reusable per scenario
 - [x] Fleet soak (3-node nftmc fleet + feed-sync): stable RSS/FD (no leak),
