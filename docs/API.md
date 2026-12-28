@@ -230,17 +230,47 @@ new history snapshot records the rollback. Rollback is gateable via the
 that full script, so sets survive backup/restore. Backup/restore paths must be
 under `/var/lib/nftmc/`.
 
+### AST v2 DPI statements & split compilation (v1.1.0+)
+
+Rules may carry AST v2 statements describing inspection intent (schemas in
+`services/nftmc-api/modules/firewall/dpi.h`; strictly validated — exact key
+sets, charset/length caps, wildcard or regcomp-checked regexes):
+
+| Type | Purpose | Kernel effect on apply |
+|------|---------|------------------------|
+| `dpi` mode `queue` | NFQUEUE steering | `ct mark set <id> queue num <N> bypass` |
+| `dpi` mode `tproxy` | TPROXY to the local DPI listener | `ct mark set <id> tproxy to :<port> meta mark set 0x1` (+ `ip daddr != @tls_bypass4` / `ip6 daddr != @tls_bypass6` guard when the table family matches; in `inet` the exclusions ride in the policy artifact — userspace enforcement until Milestone 2) |
+| `tls_inspect` | TLS inspection policy (SNI pattern/regex or bypass) | none (userspace) |
+| `l7_match` | layer-7 match (`==`/`!=`/`=~`/`!~`) | none (userspace) |
+| `quarantine` | quarantine action (host/flow, drop/mark) | none (userspace; set system-owned from M2) |
+
+A rule with v2 statements compiles into **two artifacts from one deterministic
+pass**: the kernel steering text in the rendered nft script, and a policy
+entry `{mark, rule_id, table, chain, chain_id, statements}`. Steering marks
+are assigned per tenant from the reserved band (`0x01000000` upward, render
+order — see [FIREWALL-MARKS.md](FIREWALL-MARKS.md)).
+
+- `POST /apply` with `{"dry_run":true}` returns the kernel `script` plus
+  `dpi_policy` (the finalized policy document) and `dpi_policy_checksum`
+  (SHA-256 over the `version,tenant_id,count,rules` projection).
+- A live apply persists the artifact to `/var/lib/nftmc/dpi/dpi_policy.json`
+  (0640, `nftmc`) for the daemon; a write failure is reported as `dpi_warning`
+  (the apply itself succeeded).
+- `GET /firewall/export?format=dpi_policy` returns the same document;
+  `?format=nft` the kernel script. Both carry identical marks.
+- Rules without kernel statements (userspace-only v2) render as a
+  comment-only line (`# dpi policy-only rule id=N`) — valid nft, honest error
+  attribution.
+
 ### DPI feature gate (v1.1.0+)
 
-Rules may carry AST v2 DPI statements (`dpi`, `tls_inspect`, `l7_match`,
-`quarantine` — schemas in `services/nftmc-api/modules/firewall/dpi.h`).
-Because applying them steers traffic into the userspace inspection path, a
-**live** `/apply` or `/rollback` of a ruleset containing such statements is
-refused with `409 {"error":"dpi_daemon_required"}` until an `nftmc-dpi`
-daemon has registered on its control socket with at least the minimum
-protocol version. `{"dry_run":true}` is always allowed (it renders without
-touching the dataplane). The gate fails closed: missing socket, timeout,
-malformed answer or an older protocol all count as "not registered".
+Because applying DPI statements steers traffic into the userspace inspection
+path, a **live** `/apply` or `/rollback` of a ruleset containing such
+statements is refused with `409 {"error":"dpi_daemon_required"}` until an
+`nftmc-dpi` daemon has registered on its control socket with at least the
+minimum protocol version. `{"dry_run":true}` is always allowed (it renders
+without touching the dataplane). The gate fails closed: missing socket,
+timeout, malformed answer or an older protocol all count as "not registered".
 
 Registration protocol (AF_UNIX, line-based JSON): the control plane connects
 to `dpi_control_socket` and sends `{"hello":1}`; the daemon answers

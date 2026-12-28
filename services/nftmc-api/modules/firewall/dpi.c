@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #define _GNU_SOURCE
 #include "dpi.h"
+#include "nftmc_sha256.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -521,5 +522,259 @@ int nftmc_dpi_validate_rule(const json_value_t *rule, char *err, size_t errcap) 
             return AST_ERR_INVALID;
         }
     }
+    return AST_OK;
+}
+
+/* ---------- split compilation (Milestone 1) ---------- */
+
+void dpi_policy_init(dpi_policy_t *p, int tenant_id) {
+    if (!p) return;
+    memset(p, 0, sizeof(*p));
+    p->tenant_id = tenant_id;
+    p->next_mark = NFTMC_DPI_MARK_MIN;
+    p->rules = json_array();
+    p->empty = 1;
+}
+
+unsigned long long dpi_policy_take_mark(dpi_policy_t *p) {
+    if (!p || p->next_mark > NFTMC_DPI_MARK_MAX) return 0;
+    return p->next_mark++;
+}
+
+int dpi_policy_is_empty(const dpi_policy_t *p) {
+    return !p || p->empty;
+}
+
+int dpi_policy_add_entry(dpi_policy_t *p, json_value_t *entry) {
+    if (!p || !p->rules || !entry) {
+        json_free(entry);
+        return -1;
+    }
+    if (json_array_push(p->rules, entry) != 0) {
+        json_free(entry);
+        return -1;
+    }
+    p->empty = 0;
+    return 0;
+}
+
+void dpi_policy_free(dpi_policy_t *p) {
+    if (!p) return;
+    json_free(p->rules);
+    p->rules = NULL;
+    p->empty = 1;
+}
+
+int dpi_policy_finalize(const dpi_policy_t *p, char **json_out, char **sha256_out) {
+    if (!p || !json_out) return -1;
+    if (sha256_out) *sha256_out = NULL;
+
+    size_t count = p->rules ? p->rules->data.array.count : 0;
+    json_value_t *doc = json_object();
+    if (!doc) return -1;
+    /* Documented checksum projection: version, tenant_id, count, rules. */
+    json_object_set(doc, "version", json_number(1));
+    json_object_set(doc, "tenant_id", json_number((double)p->tenant_id));
+    json_object_set(doc, "count", json_number((double)count));
+    json_object_set(doc, "rules", p->rules ? json_clone(p->rules) : json_array());
+
+    char *base = json_stringify(doc, 0);
+    if (!base) {
+        json_free(doc);
+        return -1;
+    }
+    char sha[65] = "";
+    if (nftmc_sha256_hex(base, strlen(base), sha, sizeof(sha)) != 0) {
+        free(base);
+        json_free(doc);
+        return -1;
+    }
+    json_object_set(doc, "checksum", json_string(sha));
+    char *full = json_stringify(doc, 0);
+    json_free(doc);
+    free(base);
+    if (!full) return -1;
+
+    *json_out = full;
+    if (sha256_out) *sha256_out = strdup(sha);
+    return 0;
+}
+
+/* Append `s` at out[*len] (NUL-terminated). -1 on overflow. */
+static int sb_append(char *out, size_t cap, size_t *len, const char *s) {
+    size_t n = strlen(s);
+    if (*len + n + 1 > cap) return -1;
+    memcpy(out + *len, s, n + 1);
+    *len += n;
+    return 0;
+}
+
+int dpi_render_rule_split(json_value_t *rule, unsigned long long steer_mark,
+                          int rule_id, const char *table_name,
+                          const char *chain_name, int chain_id,
+                          const char *table_family,
+                          dpi_policy_t *policy,
+                          char *out, size_t cap, char *err, size_t errcap) {
+    if (err && errcap) err[0] = '\0';
+    if (!rule || rule->type != JSON_OBJECT || !out || cap == 0) {
+        dpi_err(err, errcap, "invalid rule for split compilation");
+        return AST_ERR_INVALID;
+    }
+    out[0] = '\0';
+    json_value_t *stmts = json_object_get(rule, "statements");
+    if (!stmts || stmts->type != JSON_ARRAY || stmts->data.array.count == 0) {
+        dpi_err(err, errcap, "rule has no statements");
+        return AST_ERR_INVALID;
+    }
+
+    json_value_t *policy_stmts = NULL; /* validated v2 statements, verbatim */
+    int has_v2 = 0, has_kernel = 0;
+    size_t len = 0;
+
+    for (size_t i = 0; i < stmts->data.array.count; i++) {
+        json_value_t *st = stmts->data.array.items[i];
+        if (!nftmc_ast_stmt_is_v2(st)) {
+            /* v1 statement: normal renderer, verbatim. */
+            char frag[2048];
+            size_t written = 0;
+            int rc = ast_render_statement(st, frag, sizeof(frag), &written);
+            if (rc != AST_OK) {
+                dpi_err(err, errcap,
+                        "rule id=%d: statement %zu could not be rendered", rule_id, i);
+                json_free(policy_stmts);
+                return rc;
+            }
+            if (has_kernel && sb_append(out, cap, &len, " ") != 0)
+                { json_free(policy_stmts); return AST_ERR_OVERFLOW; }
+            if (sb_append(out, cap, &len, frag) != 0)
+                { json_free(policy_stmts); return AST_ERR_OVERFLOW; }
+            has_kernel = 1;
+            continue;
+        }
+
+        char serr[256];
+        if (nftmc_dpi_validate_stmt(st, serr, sizeof(serr)) != AST_OK) {
+            dpi_err(err, errcap, "rule id=%d: %s", rule_id, serr);
+            json_free(policy_stmts);
+            return AST_ERR_INVALID;
+        }
+        has_v2 = 1;
+        if (!policy_stmts) policy_stmts = json_array();
+        if (json_array_push(policy_stmts, json_clone(st)) != 0) {
+            json_free(policy_stmts);
+            return AST_ERR_INVALID;
+        }
+
+        const char *type = json_get_string(st, "type", NULL);
+        if (strcmp(type, "dpi") != 0) continue; /* userspace-only: no kernel text */
+
+        if (steer_mark == 0 || steer_mark < NFTMC_DPI_MARK_MIN ||
+            steer_mark > NFTMC_DPI_MARK_MAX) {
+            dpi_err(err, errcap,
+                    "rule id=%d: reserved DPI mark band exhausted", rule_id);
+            json_free(policy_stmts);
+            return AST_ERR_INVALID;
+        }
+
+        char frag[320];
+        const char *mode = json_get_string(st, "mode", NULL);
+        if (strcmp(mode, "queue") == 0) {
+            long long qn = (long long)json_get_number(st, "queue_num", 0);
+            snprintf(frag, sizeof(frag), "ct mark set 0x%08X queue num %lld bypass",
+                     (unsigned)steer_mark, qn);
+        } else {
+            long long port = (long long)json_get_number(st, "port", 0);
+            int b4 = json_get_bool(st, "bypass4", 0);
+            int b6 = json_get_bool(st, "bypass6", 0);
+            const char *fam = table_family ? table_family : "";
+            const char *guard = NULL;
+            /*
+             * nft cannot combine an ip/ip6 header guard with tproxy in an
+             * inet rule (the rule family is "unknown" there), so the guard
+             * is kernelised only in a matching ip/ip6 table. In inet the
+             * exclusions ride in the policy artifact (userspace enforcement
+             * until Milestone 2 lands the system-owned set/chain structure);
+             * a guard that no table family can express is a compile error.
+             */
+            if (b4 || b6) {
+                if (b4 && b6) {
+                    if (strcmp(fam, "inet") != 0) {
+                        dpi_err(err, errcap,
+                                "rule id=%d: dual bypass guards require an inet "
+                                "table (kernel exclusions cannot be expressed "
+                                "in a %s table)", rule_id, fam);
+                        json_free(policy_stmts);
+                        return AST_ERR_INVALID;
+                    }
+                    /* inet: both guards userspace-enforced via the policy. */
+                } else if (b4) {
+                    if (strcmp(fam, "ip") == 0) guard = "ip daddr != @tls_bypass4 ";
+                    else if (strcmp(fam, "inet") != 0) {
+                        dpi_err(err, errcap,
+                                "rule id=%d: bypass4 guard requires an ip or "
+                                "inet table", rule_id);
+                        json_free(policy_stmts);
+                        return AST_ERR_INVALID;
+                    }
+                } else {
+                    if (strcmp(fam, "ip6") == 0) guard = "ip6 daddr != @tls_bypass6 ";
+                    else if (strcmp(fam, "inet") != 0) {
+                        dpi_err(err, errcap,
+                                "rule id=%d: bypass6 guard requires an ip6 or "
+                                "inet table", rule_id);
+                        json_free(policy_stmts);
+                        return AST_ERR_INVALID;
+                    }
+                }
+            }
+            size_t off = 0;
+            int n;
+            frag[0] = '\0';
+            if (guard) {
+                n = snprintf(frag + off, sizeof(frag) - off, "%s", guard);
+                if (n < 0 || (size_t)n >= sizeof(frag) - off)
+                    { json_free(policy_stmts); return AST_ERR_OVERFLOW; }
+                off += (size_t)n;
+            }
+            n = snprintf(frag + off, sizeof(frag) - off,
+                         "ct mark set 0x%08X tproxy to :%lld meta mark set 0x%X",
+                         (unsigned)steer_mark, port, NFTMC_DPI_TPROXY_META_MARK);
+            if (n < 0 || (size_t)n >= sizeof(frag) - off)
+                { json_free(policy_stmts); return AST_ERR_OVERFLOW; }
+        }
+        if (has_kernel && sb_append(out, cap, &len, " ") != 0)
+            { json_free(policy_stmts); return AST_ERR_OVERFLOW; }
+        if (sb_append(out, cap, &len, frag) != 0)
+            { json_free(policy_stmts); return AST_ERR_OVERFLOW; }
+        has_kernel = 1;
+    }
+
+    if (!has_v2) {
+        dpi_err(err, errcap, "rule id=%d carries no AST v2 statement", rule_id);
+        return AST_ERR_INVALID;
+    }
+
+    if (!has_kernel) {
+        /* Userspace-only rule: comment-only line keeps the ruleset valid and
+         * the line->rule attribution honest. */
+        int n = snprintf(out, cap, "# dpi policy-only rule id=%d", rule_id);
+        if (n < 0 || (size_t)n >= cap) return AST_ERR_OVERFLOW;
+        len = (size_t)n;
+    }
+
+    if (policy) {
+        json_value_t *entry = json_object();
+        char markhex[16];
+        snprintf(markhex, sizeof(markhex), "0x%08X", (unsigned)steer_mark);
+        json_object_set(entry, "mark", json_string(markhex));
+        json_object_set(entry, "rule_id", json_number((double)rule_id));
+        json_object_set(entry, "table", json_string(table_name ? table_name : ""));
+        json_object_set(entry, "chain", json_string(chain_name ? chain_name : ""));
+        json_object_set(entry, "chain_id", json_number((double)chain_id));
+        json_object_set(entry, "statements", policy_stmts ? policy_stmts : json_array());
+        policy_stmts = NULL;
+        if (dpi_policy_add_entry(policy, entry) != 0) return AST_ERR_INVALID;
+    }
+    json_free(policy_stmts);
     return AST_OK;
 }

@@ -42,6 +42,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clean Debian 13 VM (build → source-package rebuild → `apt install` →
   `install.sh` → `verify.sh` 27/1/0 → upgrade 1.0.0-1→2 → purge → tarball
   path) plus the source-package rebuild and `uninstall.sh` flows.
+- Split compilation for AST v2 DPI statements (ROADMAP-2.0 Milestone 1):
+  rules carrying `dpi`/`tls_inspect`/`l7_match`/`quarantine` statements now
+  compile from one deterministic pass into (a) kernel steering text —
+  `ct mark set <id> queue num <N> bypass` / `tproxy to :<port> meta mark set
+  0x1`, with `@tls_bypass4`/`@tls_bypass6` exclusions kernelised in matching
+  ip/ip6 tables (nft cannot combine a header guard with tproxy in an inet
+  rule; there the exclusions ride in the policy artifact until Milestone 2)
+  — and (b) a DPI policy entry. Steering marks are assigned per tenant from
+  the reserved band (`0x01000000` upward, render order), so the kernel script
+  and the policy always agree. `POST /firewall/apply` dry-runs return
+  `dpi_policy` + `dpi_policy_checksum`; live applies persist
+  `/var/lib/nftmc/dpi/dpi_policy.json` for the daemon;
+  `GET /firewall/export?format=dpi_policy` returns the same deterministic,
+  SHA-256-checksummed document (checksum covers the
+  `version,tenant_id,count,rules` projection). New ctest suite
+  `dpi_split_compile` (steering text, mark assignment/determinism, checksum
+  verification, `nft -c -f` syntax check of the generated steering).
 - DPI feature gate (ROADMAP-2.0 Milestone 1): a live `POST /firewall/apply`
   or `/rollback` of a ruleset carrying AST v2 DPI statements
   (`dpi`/`tls_inspect`/`l7_match`/`quarantine`) is refused with

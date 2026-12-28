@@ -317,6 +317,10 @@ typedef struct {
     int chain_id;
     int persist_errors;
     line_map_t *map;
+    const char *table_name;   /* policy entry context (may be NULL) */
+    const char *chain_name;
+    const char *table_family; /* tproxy guard kernelisation depends on it */
+    dpi_policy_t *dpi;        /* split-compilation policy collector */
 } rule_ctx_t;
 
 /* nft_render_fn: appends the rule lines of one chain. */
@@ -348,11 +352,57 @@ static int render_rules_cb(void *vctx, char *out, size_t cap, size_t *written) {
         const char *expr_raw = json_get_string(r, "expr_raw", NULL);
         const char *comment = json_get_string(r, "comment", NULL);
 
+        /*
+         * AST v2 rules (DPI statements) take the split-compilation path:
+         * kernel steering text + a DPI policy entry. expr_raw keeps its
+         * precedence (a raw override is plain nft text, never v2). Rules
+         * without v2 statements render exactly as before.
+         */
         char text[4096];
-        int rrc = nft_render_rule_text(expr, expr_raw, comment, text, sizeof(text));
+        char rerr[256] = "";
+        int rrc;
+        json_value_t *rj = NULL;
+        int is_v2 = 0;
+        if (expr && *expr && !(expr_raw && *expr_raw)) {
+            char *perr = NULL;
+            rj = json_parse(expr, strlen(expr), &perr);
+            free(perr);
+            is_v2 = rj && nftmc_ast_rule_has_v2(rj);
+        }
+        if (is_v2) {
+            unsigned long long mark = ctx->dpi ? dpi_policy_take_mark(ctx->dpi) : 0;
+            rrc = dpi_render_rule_split(rj, mark, rule_id, ctx->table_name,
+                                        ctx->chain_name, ctx->chain_id,
+                                        ctx->table_family, ctx->dpi,
+                                        text, sizeof(text), rerr, sizeof(rerr));
+            if (rrc == AST_OK) {
+                /* Comment tail: the AST comment when no DB comment, else the DB
+                 * comment (same precedence as nft_render_rule_text). */
+                const char *ast_c = json_get_string(rj, "comment", NULL);
+                const char *use = (comment && *comment) ? comment
+                                  : (ast_c && *ast_c ? ast_c : NULL);
+                if (use) {
+                    char cmt[1100];
+                    int crc = ast_render_comment(use, cmt, sizeof(cmt));
+                    if (crc != AST_OK) rrc = crc;
+                    else {
+                        size_t tl = strlen(text);
+                        int cn = snprintf(text + tl, sizeof(text) - tl, "%s", cmt);
+                        if (cn < 0 || (size_t)cn >= sizeof(text) - tl)
+                            rrc = AST_ERR_OVERFLOW;
+                    }
+                }
+            }
+        } else {
+            rrc = nft_render_rule_text(expr, expr_raw, comment, text, sizeof(text));
+        }
+        if (rj) json_free(rj);
+
         int n;
         if (rrc != AST_OK) {
-            if (ctx->persist_errors) persist_render_error(ctx->pool, rule_id, "rule could not be rendered");
+            if (ctx->persist_errors)
+                persist_render_error(ctx->pool, rule_id,
+                                     (is_v2 && rerr[0]) ? rerr : "rule could not be rendered");
             line++;
             n = snprintf(out + off, cap - off, "    # unrenderable rule id=%d\n", rule_id);
         } else {
@@ -495,8 +545,20 @@ static int render_set_alloc(const nft_set_spec_t *set, char **out_buf) {
 /* ---------- DB -> nftables script ---------- */
 
 static int generate_ruleset(db_pool_t *pool, int tenant_id, int persist_errors,
-                            char **out_script, line_map_t *map) {
+                            char **out_script, line_map_t *map,
+                            dpi_policy_t **policy_out) {
     *out_script = NULL;
+    if (policy_out) *policy_out = NULL;
+
+    /*
+     * Steering-mark assignment + DPI policy collection live for the whole
+     * tenant render, so marks stay deterministic (render order) and the
+     * policy entries line up with the kernel script. Callers that only want
+     * the script pass policy_out = NULL and the collector is dropped.
+     */
+    dpi_policy_t *dpi = calloc(1, sizeof(*dpi));
+    if (!dpi) return -1;
+    dpi_policy_init(dpi, tenant_id);
 
     MYSQL *conn = db_pool_acquire(pool);
     if (!conn) return -1;
@@ -511,7 +573,12 @@ static int generate_ruleset(db_pool_t *pool, int tenant_id, int persist_errors,
         rows && rows->type == JSON_ARRAY) qrc = 0;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
-    if (qrc != 0) { json_free(rows); return -1; }
+    if (qrc != 0) {
+        json_free(rows);
+        dpi_policy_free(dpi);
+        free(dpi);
+        return -1;
+    }
 
     buf_t out = {0};
     size_t n = rows->data.array.count;
@@ -551,6 +618,10 @@ static int generate_ruleset(db_pool_t *pool, int tenant_id, int persist_errors,
             ctxs[k].chain_id = atoi(chain_id);
             ctxs[k].persist_errors = persist_errors;
             ctxs[k].map = map ? &local_map : NULL;
+            ctxs[k].table_name = table_name;
+            ctxs[k].chain_name = json_get_string(rr, "chain_name", NULL);
+            ctxs[k].table_family = family;
+            ctxs[k].dpi = dpi;
             chains[k].name = json_get_string(rr, "chain_name", NULL);
             chains[k].type = json_get_string(rr, "type", NULL);
             chains[k].hook = json_get_string(rr, "hook", NULL);
@@ -649,15 +720,51 @@ static int generate_ruleset(db_pool_t *pool, int tenant_id, int persist_errors,
     }
 
     json_free(rows);
-    if (rc != 0) { free(out.data); return -1; }
+    if (rc != 0) {
+        free(out.data);
+        dpi_policy_free(dpi);
+        free(dpi);
+        return -1;
+    }
     *out_script = out.data ? out.data : strdup("");
-    return *out_script ? 0 : -1;
+    if (!*out_script) {
+        dpi_policy_free(dpi);
+        free(dpi);
+        return -1;
+    }
+    if (policy_out) *policy_out = dpi;
+    else { dpi_policy_free(dpi); free(dpi); }
+    return 0;
 }
 
 char *nft_generate_from_db(db_pool_t *pool, int tenant_id) {
     char *script = NULL;
-    if (generate_ruleset(pool, tenant_id, 0, &script, NULL) != 0) return NULL;
+    if (generate_ruleset(pool, tenant_id, 0, &script, NULL, NULL) != 0) return NULL;
     return script;
+}
+
+/*
+ * Render the tenant ruleset and collect its DPI policy (Milestone 1 split
+ * compilation). The kernel script and the policy carry the same deterministic
+ * steering marks. json_out / sha256_out receive the finalized dpi_policy.json
+ * document and its checksum (caller frees); both are set even when the
+ * tenant has no DPI rules (empty policy).
+ */
+int nft_generate_dpi_policy(db_pool_t *pool, int tenant_id,
+                            char **json_out, char **sha256_out) {
+    if (json_out) *json_out = NULL;
+    if (sha256_out) *sha256_out = NULL;
+    char *script = NULL;
+    dpi_policy_t *policy = NULL;
+    if (generate_ruleset(pool, tenant_id, 0, &script, NULL, &policy) != 0) {
+        free(script);
+        return -1;
+    }
+    free(script);
+    int rc = dpi_policy_finalize(policy, json_out, sha256_out);
+    dpi_policy_free(policy);
+    free(policy);
+    return rc;
 }
 
 /*
@@ -697,20 +804,25 @@ int nft_ruleset_has_v2(db_pool_t *pool, int tenant_id) {
 
 /*
  * Render the tenant ruleset and validate it with `nft -c -f`.
- * On success *script_out (optional) receives the generated script.
- * On failure *errmsg (optional) receives nft's stderr and render_error is
- * persisted for the offending rules.
+ * On success *script_out (optional) receives the generated script and
+ * *policy_out (optional) receives the DPI split-compilation collector
+ * (caller frees with dpi_policy_free). On failure *errmsg (optional) receives
+ * nft's stderr and render_error is persisted for the offending rules.
  */
-int nft_validate_ruleset(db_pool_t *pool, int tenant_id, char **script_out, char **errmsg) {
+int nft_validate_ruleset(db_pool_t *pool, int tenant_id, char **script_out,
+                         char **errmsg, dpi_policy_t **policy_out) {
     if (script_out) *script_out = NULL;
     if (errmsg) *errmsg = NULL;
+    if (policy_out) *policy_out = NULL;
 
     clear_render_errors(pool, tenant_id);
     line_map_t map = {0};
     char *script = NULL;
-    if (generate_ruleset(pool, tenant_id, 1, &script, &map) != 0) {
+    dpi_policy_t *dpi = NULL;
+    if (generate_ruleset(pool, tenant_id, 1, &script, &map, &dpi) != 0) {
         line_map_free(&map);
         free(script);
+        if (dpi) { dpi_policy_free(dpi); free(dpi); }
         return -1;
     }
 
@@ -755,10 +867,14 @@ int nft_validate_ruleset(db_pool_t *pool, int tenant_id, char **script_out, char
 
     unlink(tmp);
     line_map_free(&map);
-    if (ret == 0 && script_out) {
-        *script_out = script;
+    if (ret == 0) {
+        if (script_out) *script_out = script;
+        else free(script);
+        if (policy_out) *policy_out = dpi;
+        else { dpi_policy_free(dpi); free(dpi); }
     } else {
         free(script);
+        if (dpi) { dpi_policy_free(dpi); free(dpi); }
     }
     return ret;
 }
