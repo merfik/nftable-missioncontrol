@@ -135,9 +135,9 @@ int main(void) {
      * User rules may not reference marks in the reserved band (>= 0x01000000);
      * marks below it, and non-mark fields, still render. docs/FIREWALL-MARKS.md */
     expect_statement_fail("{\"type\":\"meta\",\"key\":\"mark\",\"op\":\"==\",\"right\":16777216}");       /* 0x01000000 */
-    expect_statement_fail("{\"type\":\"meta\",\"key\":\"mark\",\"op\":\"==\",\"right\":\"0x02000000\"}\"); /* hex string */
+    expect_statement_fail("{\"type\":\"meta\",\"key\":\"mark\",\"op\":\"==\",\"right\":\"0x02000000\"}"); /* hex string */
     expect_statement_fail("{\"type\":\"ct\",\"key\":\"mark\",\"op\":\"==\",\"right\":33554432}");         /* 0x02000000 */
-    expect_statement_fail("{\"type\":\"set\",\"left\":\"meta mark\",\"op\":\"=\",\"right\":4278190080}\"); /* 0xFF000000 */
+    expect_statement_fail("{\"type\":\"set\",\"left\":\"meta mark\",\"op\":\"=\",\"right\":4278190080}"); /* 0xFF000000 */
     expect_statement("{\"type\":\"meta\",\"key\":\"mark\",\"op\":\"==\",\"right\":16777215}", "meta mark 16777215"); /* 0x00FFFFFF ok */
     expect_statement("{\"type\":\"ct\",\"key\":\"state\",\"op\":\"==\",\"right\":16777216}", "ct state 16777216");   /* non-mark field ok */
 
