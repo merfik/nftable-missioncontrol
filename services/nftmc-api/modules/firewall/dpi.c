@@ -629,11 +629,23 @@ int dpi_render_rule_split(json_value_t *rule, unsigned long long steer_mark,
 
     json_value_t *policy_stmts = NULL; /* validated v2 statements, verbatim */
     int has_v2 = 0, has_kernel = 0;
+    /* `queue` steering is terminal in nft: kernel statements after it have
+     * no effect (nft rejects them). tproxy is not terminal. Userspace-only
+     * v2 statements may follow terminal steering — the policy still applies
+     * to the queued flow. */
+    int terminal = 0;
     size_t len = 0;
 
     for (size_t i = 0; i < stmts->data.array.count; i++) {
         json_value_t *st = stmts->data.array.items[i];
         if (!nftmc_ast_stmt_is_v2(st)) {
+            if (terminal) {
+                dpi_err(err, errcap,
+                        "rule id=%d: statement after terminal dpi steering "
+                        "(queue) has no effect", rule_id);
+                json_free(policy_stmts);
+                return AST_ERR_INVALID;
+            }
             /* v1 statement: normal renderer, verbatim. */
             char frag[2048];
             size_t written = 0;
@@ -675,10 +687,18 @@ int dpi_render_rule_split(json_value_t *rule, unsigned long long steer_mark,
             json_free(policy_stmts);
             return AST_ERR_INVALID;
         }
+        if (terminal) {
+            dpi_err(err, errcap,
+                    "rule id=%d: statement after terminal dpi steering "
+                    "(queue) has no effect", rule_id);
+            json_free(policy_stmts);
+            return AST_ERR_INVALID;
+        }
 
         char frag[320];
         const char *mode = json_get_string(st, "mode", NULL);
-        if (strcmp(mode, "queue") == 0) {
+        int is_queue = strcmp(mode, "queue") == 0;
+        if (is_queue) {
             long long qn = (long long)json_get_number(st, "queue_num", 0);
             snprintf(frag, sizeof(frag), "ct mark set 0x%08X queue num %lld bypass",
                      (unsigned)steer_mark, qn);
@@ -747,6 +767,7 @@ int dpi_render_rule_split(json_value_t *rule, unsigned long long steer_mark,
         if (sb_append(out, cap, &len, frag) != 0)
             { json_free(policy_stmts); return AST_ERR_OVERFLOW; }
         has_kernel = 1;
+        if (is_queue) terminal = 1;
     }
 
     if (!has_v2) {
