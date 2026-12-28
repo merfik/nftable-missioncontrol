@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   frontend's exponential backoff, polls deep-health to pin service recovery,
   and reports/enforces the reconnect latency. Used to validate SLO #3 in a
   dedicated failover run (measured 13.85 s).
+- `docs/ROADMAP-2.0.md`: v2.0.0 roadmap (DPI & TLS inspection) — Phase 0 +
+  milestones v1.1–v1.4 → v2.0.0 with per-milestone exit gates. Incorporates
+  review fixes: apply-time DPI feature gate (M1), explicit fw-a/fw-b
+  enforcement-point deployment model + throughput target (M2), system-owned
+  quarantine sets and hardened fail-open with liveness watchdog (M2), M3 split
+  into TPROXY gateway / reverse proxy with a spike first, migration renumbered
+  to v16+ (head is v15), per-milestone security review, SDK scoped out.
 
 ### Fixed
 - `deploy/replication.sh` VIP control: `vip_control()` silently returned 0

@@ -1,7 +1,8 @@
 # Roadmap to v1.0.0
 
 Status as of **v1.0.0** (2026-12-27). This roadmap tracks the milestones up to
-the v1.0.0 GA release; the HA chaos/soak gate remains pending a tier3-dc run. every milestone has an explicit validation
+the v1.0.0 GA release; the HA chaos/soak gate passed on tier3-dc (see
+[CHAOS-SOAK-REPORT.md](CHAOS-SOAK-REPORT.md)). every milestone has an explicit validation
 gate run against the [dc3lab-mc](https://github.com/merfik/dc3lab-mc) lab
 harness (tier3-dc unless noted). Tracking issues and detailed tasks live in the
 [issue tracker](https://github.com/merfik/nftable-missioncontrol/issues) and
