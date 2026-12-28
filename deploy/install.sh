@@ -68,15 +68,16 @@ done
 [[ $EUID -eq 0 ]] || die "Run as root: sudo $0 $*"
 
 # Source-tree install (git checkout / source tarball) compiles nftmc-api from
-# source. The .deb package ships a prebuilt binary plus its deploy/web trees
-# under /usr/share/nftmc, so also accept that layout and skip the build.
+# source. The prebuilt-binary tarball ships bin/nftmc-api next to its
+# deploy/web trees, and the .deb installs the binary to /opt/nftmc/bin with
+# its deploy/web trees under /usr/share/nftmc; both skip the build.
 SOURCE_TREE=0
 if [[ -f "$PKG_ROOT/CMakeLists.txt" ]]; then
     SOURCE_TREE=1
-elif [[ -x /opt/nftmc/bin/nftmc-api || -d "$PKG_ROOT/web" ]]; then
+elif [[ -x /opt/nftmc/bin/nftmc-api || -x "$PKG_ROOT/bin/nftmc-api" || -d "$PKG_ROOT/web" ]]; then
     SOURCE_TREE=0
 else
-    die "Source tree not found at $PKG_ROOT (and no prebuilt binary at /opt/nftmc/bin/nftmc-api)"
+    die "Source tree not found at $PKG_ROOT (and no prebuilt binary at /opt/nftmc/bin/nftmc-api or $PKG_ROOT/bin/nftmc-api)"
 fi
 
 if [[ -r /etc/os-release ]]; then
@@ -234,8 +235,19 @@ if [[ $SOURCE_TREE -eq 1 ]]; then
     install -m 0750 -o nftmc -g nftmc "$BIN" /opt/nftmc/bin/nftmc-api
     rm -rf "$BUILD_DIR"
 else
-    log_info "Using prebuilt binary shipped with the .deb package"
-    [[ -x /opt/nftmc/bin/nftmc-api ]] || die "Prebuilt binary missing at /opt/nftmc/bin/nftmc-api"
+    if [[ -x "$PKG_ROOT/bin/nftmc-api" ]]; then
+        # Pre-compiled binary tarball: install the shipped binary.
+        log_info "Installing prebuilt binary from $PKG_ROOT/bin/nftmc-api..."
+        if [[ -x /opt/nftmc/bin/nftmc-api ]]; then
+            cp -a /opt/nftmc/bin/nftmc-api /opt/nftmc/bin/nftmc-api.bak
+            log_info "Previous binary saved as /opt/nftmc/bin/nftmc-api.bak"
+        fi
+        install -m 0750 -o nftmc -g nftmc "$PKG_ROOT/bin/nftmc-api" /opt/nftmc/bin/nftmc-api
+    elif [[ -x /opt/nftmc/bin/nftmc-api ]]; then
+        log_info "Using prebuilt binary already installed at /opt/nftmc/bin/nftmc-api"
+    else
+        die "Prebuilt binary missing: expected $PKG_ROOT/bin/nftmc-api or /opt/nftmc/bin/nftmc-api"
+    fi
     chown nftmc:nftmc /opt/nftmc/bin/nftmc-api
     chmod 0750 /opt/nftmc/bin/nftmc-api
 fi
@@ -315,9 +327,10 @@ fi
 # ADMIN_PASSWORD when provided, otherwise generate a strong random password
 # and print it exactly once.
 #
-# schema.sql ships no default credential, so the admin row is created here if
-# missing (fresh install) and only the hash is replaced on upgrades. Old
-# sessions are dropped whenever the password changes.
+# schema.sql ships no default credential, so the admin row is created here on
+# a fresh install. On re-runs/upgrades an existing admin hash is kept unless
+# ADMIN_PASSWORD is set: silently resetting the password (and dropping all
+# sessions) on every re-run would lock operators out of their own panel.
 GENERATED_PW=""
 set_admin_password() {
     local hash="$1"
@@ -326,11 +339,15 @@ set_admin_password() {
         ON DUPLICATE KEY UPDATE password_hash=VALUES(password_hash), role='admin';
         DELETE FROM sessions;"
 }
+ADMIN_EXISTS=$(mariadb -u root nftmc -N -B -e \
+    "SELECT 1 FROM users WHERE username='admin' LIMIT 1" 2>/dev/null || true)
 if [[ -n "${ADMIN_PASSWORD:-}" ]]; then
     log_info "Setting admin password from ADMIN_PASSWORD..."
     # stdin, not argv: process arguments are world-readable via /proc.
     HASH=$(printf '%s' "$ADMIN_PASSWORD" | /opt/nftmc/bin/nftmc-api --hash-password-stdin)
     set_admin_password "$HASH"
+elif [[ "$ADMIN_EXISTS" == "1" ]]; then
+    log_info "Admin user exists; keeping the current admin password (set ADMIN_PASSWORD to change it)."
 else
     GENERATED_PW=$(openssl rand -hex 12)
     log_warn "ADMIN_PASSWORD not set: generating a random admin password."
@@ -352,8 +369,10 @@ if [[ -n "$GENERATED_PW" ]]; then
     echo "  Login:    admin / ${GENERATED_PW}"
     echo "            ^ generated once, shown only now - store it and rotate"
     echo "              with: sudo ./deploy/updatepasswd.sh"
-else
+elif [[ -n "${ADMIN_PASSWORD:-}" ]]; then
     echo "  Login:    admin / <ADMIN_PASSWORD> (rotate with deploy/updatepasswd.sh)"
+else
+    echo "  Login:    admin / <existing password> (rotate with deploy/updatepasswd.sh)"
 fi
 echo "  Verify:   sudo ./deploy/verify.sh"
 echo "  Node:     sudo ./deploy/install.sh --role node --yes"

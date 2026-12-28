@@ -35,8 +35,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enrolled on the nodes (canary correctly failed with HTTP 401) — and the
   re-enrolment procedure is now documented (`docs/HA-REPLICATION.md` §8 step 7,
   results in `docs/CHAOS-SOAK-REPORT.md`).
+- `deploy/make-deb.sh` and `deploy/make-source-deb.sh` are now under version
+  control (#7). They were gitignored as "pre-alpha local helpers", so the
+  packaging path could not be reproduced from a checkout, tarball or release
+  artifact. `docs/DEBIAN-PACKAGE.md` records the end-to-end verification on a
+  clean Debian 13 VM (build → source-package rebuild → `apt install` →
+  `install.sh` → `verify.sh` 27/1/0 → upgrade 1.0.0-1→2 → purge → tarball
+  path) plus the source-package rebuild and `uninstall.sh` flows.
 
 ### Fixed
+- `deploy/install.sh` prebuilt-tarball path (#7): a fresh install from the
+  pre-compiled binary tarball died with `Prebuilt binary missing at
+  /opt/nftmc/bin/nftmc-api` — the script only ever looked for a binary
+  installed by the `.deb`. It now installs the tarball's own `bin/nftmc-api`
+  (saving any previous binary as `.bak`) and only reuses
+  `/opt/nftmc/bin/nftmc-api` when no bundled binary is present. Verified on a
+  clean Debian 13 VM: tarball install → `verify.sh` `Failed: 0`.
+- `deploy/install.sh` admin password on re-runs (#7): re-running the installer
+  (the documented upgrade step) without `ADMIN_PASSWORD` reset the admin
+  password to a fresh random value and dropped all sessions — locking
+  operators out of their own panel on every upgrade. An existing admin hash
+  is now kept unless `ADMIN_PASSWORD` is set; only fresh installs generate a
+  random password (printed once).
+- `docs/DEPLOYMENT.md` uninstall section referenced a non-existent
+  `install.sh --uninstall`; corrected to `deploy/uninstall.sh [--purge]`.
 - `deploy/replication.sh` VIP control: `vip_control()` silently returned 0
   whenever `vip.sh` was not co-located with `replication.sh`. With a VIP
   configured this let a promotion complete (database writable, API up) while

@@ -10,10 +10,16 @@
 `deploy/make-source-deb.sh` builds a source package
 (`.orig.tar.gz` + `.debian.tar.xz` + `.dsc`) for reproducible rebuilds.
 
-The tarball installer path (`deploy/make-tarball.sh` + `deploy/install.sh`
-from a source tree) is unaffected: `install.sh` compiles from source when it
-finds `CMakeLists.txt`, and switches to the prebuilt binary shipped by the
-`.deb` (under `/usr/share/nftmc`) when it does not.
+`deploy/install.sh` picks its mode automatically:
+
+- **source tree** (`CMakeLists.txt` present — git checkout or source
+  tarball): compiles `nftmc-api` from source,
+- **prebuilt binary tarball** (`bin/nftmc-api` next to `deploy/`+`web/`):
+  installs the shipped binary (a previous binary is saved as `.bak`),
+- **.deb layout** (binary already at `/opt/nftmc/bin/nftmc-api`, trees under
+  `/usr/share/nftmc`): reuses the installed binary.
+
+All three paths are covered by the verified flow below.
 
 ## Build
 
@@ -31,10 +37,26 @@ The script compiles, runs `ctest`, strips the binary, assembles the package
 `dist/SHA256SUMS` and also produces the source tarball via
 `make-tarball.sh`.
 
+## Source package
+
+`deploy/make-source-deb.sh 1.0.0 1` produces a Debian source package
+(`.dsc` + `.orig.tar.gz` + `.debian.tar.xz`, format `3.0 (quilt)`). Rebuild
+the binary package from it (build-ends: `debhelper`, `cmake`, `libmariadb-dev`,
+`libssl-dev`, `fakeroot`):
+
+```bash
+dpkg-source -x nftable-missioncontrol_1.0.0-1.dsc
+cd nftable-missioncontrol-1.0.0
+dpkg-buildpackage -us -uc -b
+```
+
 ## Install
 
 ```bash
-sudo dpkg -i dist/nftable-missioncontrol_1.0.0-1_amd64.deb
+# apt resolves the Depends (nftables, mariadb-server, libmariadb3, …) itself:
+sudo apt install ./dist/nftable-missioncontrol_1.0.0-1_amd64.deb
+# (dpkg -i works too, once the dependencies are present)
+
 sudo /usr/share/nftmc/deploy/install.sh --role main --yes   # control panel
 # or, for a managed node:
 sudo /usr/share/nftmc/deploy/install.sh --role node --yes
@@ -61,56 +83,81 @@ you enable `skip-networking`.
 ## Upgrade
 
 ```bash
-sudo dpkg -i dist/nftable-missioncontrol_<new>-1_amd64.deb
+sudo apt install ./dist/nftable-missioncontrol_<new>-1_amd64.deb
 sudo /usr/share/nftmc/deploy/install.sh --role main --yes
 ```
 
-`install.sh` backs up the previous binary to
-`/opt/nftmc/bin/nftmc-api.bak`, re-runs idempotent migrations and restarts the
-service. Database content is preserved.
+`install.sh` takes a pre-upgrade database backup
+(`/var/lib/nftmc/backups/pre-upgrade-*.sql.gz`), re-runs the version-gated
+migrations and restarts the service; database content is preserved. The `.deb`
+upgrade replaces the binary in place (source-tree and prebuilt-tarball
+re-installs save the previous binary as `/opt/nftmc/bin/nftmc-api.bak`).
+
+Re-running `install.sh` **keeps the existing admin password** unless
+`ADMIN_PASSWORD` is set (a fresh install without `ADMIN_PASSWORD` generates a
+random one and prints it exactly once), so upgrades never lock you out.
 
 ## Uninstall
 
 ```bash
-sudo dpkg --purge nftable-missioncontrol
+# Stops/disables the services and units, removes the nginx site, /etc/nftmc,
+# /opt/nftmc, the web UI and logs. --purge additionally drops the database,
+# /var/lib/nftmc and the nftmc user.
+sudo /usr/share/nftmc/deploy/uninstall.sh --purge --yes
+sudo apt purge -y nftable-missioncontrol
 ```
 
-`prerm` stops/disables `nftmc-api`; dpkg removes the package-owned binary and
-the `/usr/share/nftmc` tree. **Configuration and data are intentionally
-preserved** (`/etc/nftmc`, `/var/lib/nftmc`, the MariaDB database, nginx vhost
-and systemd units installed by `install.sh`), so a reinstall picks up the
-existing setup. Remove those manually only when you really want a clean slate:
+Omit `--purge` to keep database/user/data for a reinstall. A manual
+fallback (unit/nginx/config cleanup) is documented in DEPLOYMENT.md.
 
-```bash
-sudo systemctl disable --now nftmc-api nftmc-backup.timer
-sudo rm -rf /etc/nftmc /var/lib/nftmc /var/log/nftmc /var/www/html/nftmc
-sudo rm -f /etc/systemd/system/nftmc-*.service /etc/systemd/system/nftmc-*.timer
-sudo rm -f /etc/nginx/sites-enabled/nftmc /etc/nginx/sites-available/nftmc
-sudo rm -f /etc/nginx/snippets/nftmc-mtls.conf /etc/logrotate.d/nftmc
-sudo rm -f /etc/tmpfiles.d/nftmc.conf /etc/sudoers.d/nftmc
-sudo userdel nftmc
+## Verified flow (clean Debian 13 VM, 2026-12-28)
+
+Run on `pkg-test-01` — a fresh Debian 13 (trixie) VM created from the lab's
+base image (cloud-init seed, nothing preinstalled), packages from
+`deb.debian.org`:
+
+**Build.** `./deploy/make-deb.sh 1.0.0 1` → Release build, `ctest`
+**20/20 passed**, artifacts in `dist/` (`.deb`, prebuilt tarball, source
+tarball, `SHA256SUMS`).
+
+**Source package.** `make-source-deb.sh 1.0.0 1` → `.dsc` + `.orig.tar.gz` +
+`.debian.tar.xz`; `dpkg-source -x` round-trips and `dpkg-buildpackage -us
+-uc -b` rebuilds the binary package from source (ctest 20/20 again,
+`SRCBUILD_RC=0`).
+
+**Install + verify.**
+
 ```
-
-## Verified flow (Debian 13, lab panel VM)
-
-```
-$ sudo dpkg -i nftable-missioncontrol_1.0.0-1_amd64.deb
+$ sudo apt install ./dist/nftable-missioncontrol_1.0.0-1_amd64.deb
 Setting up nftable-missioncontrol (1.0.0-1) ...
 nftable-missioncontrol installed. Run /usr/share/nftmc/deploy/install.sh ...
 
-$ sudo /usr/share/nftmc/deploy/install.sh --role main --yes
-[INFO] Using prebuilt binary shipped with the .deb package
+$ sudo ADMIN_PASSWORD=… /usr/share/nftmc/deploy/install.sh --role main --yes
+[INFO] Using prebuilt binary already installed at /opt/nftmc/bin/nftmc-api
 [INFO] Installation complete!
 
 $ sudo /usr/share/nftmc/deploy/verify.sh
-Passed: 28  Warnings: 1  Failed: 0
-
-$ sudo dpkg --purge nftable-missioncontrol
-Removing nftable-missioncontrol (1.0.0-1) ...
-$ dpkg -s nftable-missioncontrol
-dpkg-query: package 'nftable-missioncontrol' is not installed ...
+Passed: 27  Warnings: 1  Failed: 0
+$ curl -s http://localhost/api/v1/health
+{"status":"ok","service":"nftmc-api"}
 ```
 
-After purging, restoring the previous binary and restarting the service
-returns the host to a healthy state (`verify.sh` `Failed: 0`), confirming the
-package is safely removable without data loss.
+(The single warning is the benign `MariaDB listens on TCP 3306` one.)
+
+**Upgrade.** `1.0.0-1` → `1.0.0-2` via `apt install` + `install.sh` re-run:
+pre-upgrade DB backup taken (`pre-upgrade-*.sql.gz`), admin password kept,
+`verify.sh` again `Passed: 27  Warnings: 1  Failed: 0`, login works after
+the upgrade.
+
+**Uninstall.** `uninstall.sh --purge --yes` + `apt purge`: package gone
+(`dpkg-query`: not installed), `nftmc` user gone, `nftmc-api` inactive,
+`/opt/nftmc` + `/etc/nftmc` removed, `nftmc` database dropped, nginx vhost
+removed — nothing left behind.
+
+**Tarball path.** On the same VM after the purge: extract
+`nftable-missioncontrol-1.0.0-linux-amd64.tar.gz` → `install.sh --role main`
+installs the shipped `bin/nftmc-api` → `verify.sh` `Passed: 27  Warnings: 1
+Failed: 0` and login works — the prebuilt-tarball flow installs cleanly from
+scratch. (This exposed a real bug, fixed here: `install.sh` previously
+required the binary to already exist at `/opt/nftmc/bin/` and never installed
+the tarball's own `bin/nftmc-api`.)
