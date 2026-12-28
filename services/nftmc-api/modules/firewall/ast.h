@@ -12,6 +12,25 @@
 #define AST_ERR_UNSAFE   (-3) /* token would break out of the rule */
 
 /*
+ * DPI steering mark reservation (v2.0 DPI roadmap, Phase 0 — docs/ROADMAP-2.0.md).
+ *
+ * nftmc reserves the upper ct/meta mark band for the DPI inspection pipeline
+ * (NFQUEUE steering + TPROXY marks assigned by nftmc-dpi). User-authored rules
+ * must never reference a mark in this band, so the renderer rejects them: user
+ * rules may only use marks below NFTMC_DPI_MARK_MIN. The roadmap's core steering
+ * band is 0x01000000-0xFF000000; enforcement reserves the whole upper range
+ * (>= 0x01000000) so no user mark can ever collide with DPI steering. See
+ * docs/FIREWALL-MARKS.md for the full allocation.
+ */
+#define NFTMC_DPI_MARK_MIN 0x01000000u
+#define NFTMC_DPI_MARK_MAX 0xFFFFFFFFu
+
+/* True when `mark` falls in the reserved DPI steering band. */
+static inline int nftmc_mark_dpi_reserved(unsigned long long mark) {
+    return mark >= NFTMC_DPI_MARK_MIN && mark <= NFTMC_DPI_MARK_MAX;
+}
+
+/*
  * Render one AST statement (e.g. {"type":"match","left":"tcp dport","right":22}).
  * Writes a NUL-terminated string to out. On success *written (when non-NULL)
  * receives strlen(out). Returns AST_OK or one of the AST_ERR_* codes.

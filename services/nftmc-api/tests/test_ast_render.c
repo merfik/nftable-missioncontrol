@@ -34,6 +34,26 @@ static void expect_statement(const char *input, const char *expected) {
     json_free(j);
 }
 
+static void expect_statement_fail(const char *input) {
+    char out[512];
+    char *err = NULL;
+    json_value_t *j = json_parse(input, strlen(input), &err);
+    checks++;
+    if (!j) {
+        printf("FAIL: cannot parse %s\n", input);
+        failures++;
+        free(err);
+        return;
+    }
+    size_t written = 0;
+    int rc = ast_render_statement(j, out, sizeof(out), &written);
+    if (rc == AST_OK) {
+        printf("FAIL: expected %s to be rejected, but rendered: %s\n", input, out);
+        failures++;
+    }
+    json_free(j);
+}
+
 static void expect_rule(const char *input, const char *expected) {
     char out[512];
     checks++;
@@ -110,6 +130,16 @@ int main(void) {
     expect_statement("{\"type\":\"flow\",\"key\":\"add\",\"op\":\"==\",\"right\":1}", "flow add 1");
     expect_statement("{\"type\":\"reset\"}", "reset");
     expect_statement("{\"type\":\"synproxy\"}", "synproxy");
+
+    /* ---- DPI steering mark reservation (ROADMAP-2.0 Phase 0) ----
+     * User rules may not reference marks in the reserved band (>= 0x01000000);
+     * marks below it, and non-mark fields, still render. docs/FIREWALL-MARKS.md */
+    expect_statement_fail("{\"type\":\"meta\",\"key\":\"mark\",\"op\":\"==\",\"right\":16777216}");       /* 0x01000000 */
+    expect_statement_fail("{\"type\":\"meta\",\"key\":\"mark\",\"op\":\"==\",\"right\":\"0x02000000\"}"); /* hex string */
+    expect_statement_fail("{\"type\":\"ct\",\"key\":\"mark\",\"op\":\"==\",\"right\":33554432}");         /* 0x02000000 */
+    expect_statement_fail("{\"type\":\"set\",\"left\":\"meta mark\",\"op\":\"=\",\"right\":4278190080}"); /* 0xFF000000 */
+    expect_statement("{\"type\":\"meta\",\"key\":\"mark\",\"op\":\"==\",\"right\":16777215}", "meta mark 16777215"); /* 0x00FFFFFF ok */
+    expect_statement("{\"type\":\"ct\",\"key\":\"state\",\"op\":\"==\",\"right\":16777216}", "ct state 16777216");   /* non-mark field ok */
 
     /* ---- rules: legacy, AST, comments, sets ---- */
     expect_rule("{\"match\":\"tcp dport 22\",\"action\":\"accept\"}", "tcp dport 22 accept");

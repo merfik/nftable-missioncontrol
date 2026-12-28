@@ -182,6 +182,34 @@ static int render_value(sb_t *sb, json_value_t *v) {
     return AST_ERR_INVALID;
 }
 
+/* True when an expression field (left/key) references a packet mark: "mark",
+ * "ct mark", "meta mark", ... — a trailing "mark" token at a word boundary. */
+static int expr_field_is_mark(const char *s) {
+    if (!s) return 0;
+    size_t n = strlen(s);
+    if (n == 4) return strcmp(s, "mark") == 0;
+    return n > 5 && s[n - 5] == ' ' && strcmp(s + n - 4, "mark") == 0;
+}
+
+/* True when `right` is a literal integer inside the reserved DPI mark band.
+ * Non-literal or non-numeric values (sets, expressions) are left alone. */
+static int expr_right_is_reserved_mark(const json_value_t *right) {
+    if (!right) return 0;
+    unsigned long long v = 0;
+    char *end = NULL;
+    if (right->type == JSON_NUMBER) {
+        double d = right->data.number;
+        if (!(d >= 0.0) || d > 4294967295.0) return 0; /* not a clean 32-bit mark */
+        v = (unsigned long long)d;
+    } else if (right->type == JSON_STRING) {
+        v = strtoull(right->data.string, &end, 0);
+        if (!end || *end != '\0') return 0; /* not a pure integer literal */
+    } else {
+        return 0;
+    }
+    return nftmc_mark_dpi_reserved(v);
+}
+
 /* <left> [<op> <right>] - left/op/right or key/op/right. */
 static int render_expr(sb_t *sb, json_value_t *st) {
     const char *left = json_get_string(st, "left", NULL);
@@ -191,6 +219,9 @@ static int render_expr(sb_t *sb, json_value_t *st) {
     sb_addf(sb, "%s", left);
 
     json_value_t *right = json_object_get(st, "right");
+    /* User rules may not reference the reserved DPI steering mark band. */
+    if (expr_field_is_mark(left) && expr_right_is_reserved_mark(right))
+        return AST_ERR_INVALID;
     if (!right) return sb_status(sb);
 
     const char *op = json_get_string(st, "op", "==");

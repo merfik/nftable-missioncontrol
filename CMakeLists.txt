@@ -8,6 +8,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 option(WITH_HARDENING "Enable compiler hardening flags" ON)
 option(BUILD_SHARED_LIBS "Build shared libraries" OFF)
 option(WITH_EE "Build optional extra modules (ee/)" ON)
+option(ENABLE_DPI "Build DPI/NFQUEUE components (needs libnetfilter-queue + libmnl; daemon lands in v1.2.0)" OFF)
 
 if(WITH_HARDENING)
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE")
@@ -19,6 +20,15 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra -Wpedantic -Werror")
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MARIADB REQUIRED mariadb)
 find_package(OpenSSL REQUIRED)
+
+# Optional DPI/NFQUEUE components (ROADMAP-2.0 Phase 0). Off by default so
+# minimal builds work without libnetfilter-queue/libmnl; the nftmc-dpi daemon
+# itself lands in Milestone 2 (v1.2.0).
+if(ENABLE_DPI)
+    pkg_check_modules(NFQUEUE REQUIRED libnetfilter_queue)
+    pkg_check_modules(MNL REQUIRED libmnl)
+    message(STATUS "DPI enabled: libnetfilter_queue + libmnl detected")
+endif()
 
 enable_testing()
 
