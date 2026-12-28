@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "firewall.h"
 #include "ast.h"
+#include "dpi.h"
 #include "sets.h"
 #include "transfer.h"
 #include "approval.h"
@@ -16,6 +17,7 @@
 
 /* Implemented in nft.c */
 extern int nft_validate_ruleset(db_pool_t *pool, int tenant_id, char **script_out, char **errmsg);
+extern int nft_ruleset_has_v2(db_pool_t *pool, int tenant_id);
 extern int nft_backup_to_file(db_pool_t *, int, const char *);
 extern int nft_restore_from_file(db_pool_t *, int, const char *);
 extern int nft_apply_file(const char *);
@@ -582,6 +584,26 @@ static int handle_apply(http_request_t *req, http_response_t *res, void *ud) {
     int dry = json_get_bool(req->json, "dry_run", 0);
 
     /*
+     * DPI feature gate (ROADMAP-2.0 Milestone 1): a live apply must not
+     * steer traffic into an inspection path no daemon runs on. Rulesets
+     * carrying AST v2 statements are refused with 409 until an nftmc-dpi
+     * daemon has registered on the control socket. Dry-runs always render.
+     */
+    if (!dry && nft_ruleset_has_v2(pool, tid)) {
+        char gerr[200] = "";
+        if (!dpi_gate_probe(gerr, sizeof(gerr), NULL)) {
+            json_value_t *obj = json_object();
+            json_object_set(obj, "success", json_bool(0));
+            json_object_set(obj, "error", json_string("dpi_daemon_required"));
+            json_object_set(obj, "detail",
+                            json_string(gerr[0] ? gerr
+                                      : "no nftmc-dpi daemon registered"));
+            free(script);
+            return http_response_json(res, 409, obj);
+        }
+    }
+
+    /*
      * Preview named set changes against the most recent applied snapshot.
      * The same exported document is recorded as the new apply snapshot once
      * the live apply succeeds, so dry-run and apply compute identical diffs.
@@ -694,9 +716,20 @@ static int handle_rollback(http_request_t *req, http_response_t *res, void *ud) 
     char *verr = NULL;
     int vrc = nft_validate_ruleset(pool, tid, &script, &verr);
     int ret = -1;
+    int gate_refused = 0;
     const char *apply_err = NULL;
     if (vrc != 0) {
         apply_err = verr ? verr : "ruleset validation failed";
+    } else if (nft_ruleset_has_v2(pool, tid)) {
+        /* DPI feature gate: the rollback target carries AST v2 statements. */
+        char gerr[200] = "";
+        if (!dpi_gate_probe(gerr, sizeof(gerr), NULL)) {
+            gate_refused = 1;
+            apply_err = "dpi_daemon_required: rollback target carries DPI "
+                        "statements and no nftmc-dpi daemon is registered";
+        } else {
+            ret = apply_script_text(script, &apply_err);
+        }
     } else {
         ret = apply_script_text(script, &apply_err);
     }
@@ -718,7 +751,9 @@ static int handle_rollback(http_request_t *req, http_response_t *res, void *ud) 
         free(verr);
         json_free(target);
         json_free(current);
-        return http_response_json(res, vrc != 0 ? 400 : 500, obj);
+        return http_response_json(res,
+                                  vrc != 0 ? 400 : (gate_refused ? 409 : 500),
+                                  obj);
     }
     free(verr);
 

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #define _GNU_SOURCE
 #include "ast.h"
+#include "dpi.h"
 #include "sets.h"
 #include "transfer.h"
 #include "nftmc_db.h"
@@ -657,6 +658,41 @@ char *nft_generate_from_db(db_pool_t *pool, int tenant_id) {
     char *script = NULL;
     if (generate_ruleset(pool, tenant_id, 0, &script, NULL) != 0) return NULL;
     return script;
+}
+
+/*
+ * True when any tenant rule carries an AST v2 (DPI) statement. The DPI
+ * feature gate (dpi.h) refuses live applies of such rulesets until an
+ * nftmc-dpi daemon has registered; dry-runs stay allowed. Malformed expr
+ * JSON is skipped here — the render path reports those rules.
+ */
+int nft_ruleset_has_v2(db_pool_t *pool, int tenant_id) {
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return 0;
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT r.expr FROM nft_rules r "
+        "JOIN nft_chains c ON c.id=r.chain_id "
+        "JOIN nft_tables t ON t.id=c.table_id WHERE t.tenant_id=?");
+    json_value_t *rows = NULL;
+    int found = 0;
+    if (stmt && db_stmt_query(stmt, &rows, 1, &tenant_id) == 0 &&
+        rows && rows->type == JSON_ARRAY) {
+        for (size_t i = 0; i < rows->data.array.count; i++) {
+            const char *expr = json_get_string(rows->data.array.items[i], "expr", NULL);
+            if (!expr || !*expr) continue;
+            char *perr = NULL;
+            json_value_t *rule = json_parse(expr, strlen(expr), &perr);
+            free(perr);
+            if (!rule) continue;
+            if (nftmc_ast_rule_has_v2(rule)) found = 1;
+            json_free(rule);
+            if (found) break;
+        }
+    }
+    if (stmt) db_stmt_close(stmt);
+    json_free(rows);
+    db_pool_release(pool, conn);
+    return found;
 }
 
 /*

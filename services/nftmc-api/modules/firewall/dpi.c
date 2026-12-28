@@ -3,11 +3,16 @@
 #include "dpi.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <poll.h>
 #include <regex.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
 
 /*
  * AST v2 statement validation (ROADMAP-2.0 Milestone 1).
@@ -393,6 +398,110 @@ int nftmc_dpi_validate_stmt(const json_value_t *stmt, char *err, size_t errcap) 
     else if (strcmp(type, "l7_match") == 0) rc = validate_l7_match(stmt, err, errcap);
     else rc = validate_quarantine(stmt, err, errcap);
     return rc != 0 ? AST_OK : AST_ERR_INVALID;
+}
+
+/* ---------- feature gate (Milestone 1) ---------- */
+
+static struct {
+    char socket_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    int proto_min;
+    int timeout_ms;
+} g_gate = {
+    .socket_path = NFTMC_DPI_GATE_DEFAULT_SOCKET,
+    .proto_min = NFTMC_DPI_PROTO_MIN_DEFAULT,
+    .timeout_ms = NFTMC_DPI_PROBE_TIMEOUT_MS,
+};
+
+void dpi_gate_configure(const char *socket_path, int proto_min, int timeout_ms) {
+    if (socket_path && *socket_path)
+        snprintf(g_gate.socket_path, sizeof(g_gate.socket_path), "%s", socket_path);
+    if (proto_min > 0) g_gate.proto_min = proto_min;
+    if (timeout_ms > 0) g_gate.timeout_ms = timeout_ms;
+}
+
+int dpi_gate_proto_min(void) {
+    return g_gate.proto_min;
+}
+
+static int write_all(int fd, const char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+int dpi_gate_probe(char *err, size_t errcap, json_value_t **info_out) {
+    if (err && errcap) err[0] = '\0';
+    if (info_out) *info_out = NULL;
+
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        dpi_err(err, errcap, "dpi gate: socket() failed: %s", strerror(errno));
+        return 0;
+    }
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", g_gate.socket_path);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        dpi_err(err, errcap, "no nftmc-dpi daemon registered on %s (%s)",
+                g_gate.socket_path, strerror(errno));
+        close(fd);
+        return 0;
+    }
+
+    static const char hello[] = "{\"hello\":1}\n";
+    if (write_all(fd, hello, strlen(hello)) != 0) {
+        dpi_err(err, errcap, "dpi gate: hello write failed: %s", strerror(errno));
+        close(fd);
+        return 0;
+    }
+
+    struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+    int pr = poll(&pfd, 1, g_gate.timeout_ms);
+    if (pr <= 0) {
+        dpi_err(err, errcap, "nftmc-dpi daemon on %s did not answer within %d ms",
+                g_gate.socket_path, g_gate.timeout_ms);
+        close(fd);
+        return 0;
+    }
+
+    char buf[512];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) {
+        dpi_err(err, errcap, "nftmc-dpi daemon closed the control connection");
+        return 0;
+    }
+    buf[n] = '\0';
+
+    char *perr = NULL;
+    json_value_t *doc = json_parse(buf, (size_t)n, &perr);
+    free(perr);
+    if (!doc || doc->type != JSON_OBJECT) {
+        dpi_err(err, errcap, "nftmc-dpi daemon sent a malformed registration answer");
+        json_free(doc);
+        return 0;
+    }
+    json_value_t *proto_v = json_object_get(doc, "proto");
+    double proto = -1.0;
+    if (proto_v && proto_v->type == JSON_NUMBER) proto = proto_v->data.number;
+    if (proto != (double)(long long)proto || (long long)proto < g_gate.proto_min) {
+        dpi_err(err, errcap,
+                "nftmc-dpi daemon protocol %.0f is below the required %d",
+                proto, g_gate.proto_min);
+        json_free(doc);
+        return 0;
+    }
+    if (info_out) *info_out = json_clone(doc);
+    json_free(doc);
+    return 1;
 }
 
 int nftmc_dpi_validate_rule(const json_value_t *rule, char *err, size_t errcap) {

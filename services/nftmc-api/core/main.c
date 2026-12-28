@@ -10,6 +10,7 @@
 #include "rbac.h"
 #include "metrics.h"
 #include "firewall.h"
+#include "dpi.h"
 #include "network.h"
 #include "system.h"
 #include "admin.h"
@@ -212,6 +213,12 @@ int main(int argc, char *argv[]) {
                      config_get_int(cfg, "alerts_check_interval", 60),
                      config_get_int(cfg, "alerts_cert_interval", 21600),
                      config_get_int(cfg, "alerts_drift_interval", 300));
+    dpi_gate_configure(config_get_string(cfg, "dpi_control_socket",
+                                         NFTMC_DPI_GATE_DEFAULT_SOCKET),
+                       config_get_int(cfg, "dpi_proto_min",
+                                      NFTMC_DPI_PROTO_MIN_DEFAULT),
+                       config_get_int(cfg, "dpi_probe_timeout_ms",
+                                      NFTMC_DPI_PROBE_TIMEOUT_MS));
 
     g_db_pool = db_pool_create(db_socket, db_name, pool_size);
     if (!g_db_pool) {

@@ -66,4 +66,44 @@ int nftmc_dpi_validate_stmt(const json_value_t *stmt, char *err, size_t errcap);
  */
 int nftmc_dpi_validate_rule(const json_value_t *rule, char *err, size_t errcap);
 
+/*
+ * ---------- DPI feature gate (Milestone 1) ----------
+ *
+ * Applying DPI statements steers traffic into the userspace inspection path;
+ * with no nftmc-dpi daemon running that traffic would be blackholed. So
+ * `POST /firewall/apply` (live only) and `POST /firewall/rollback` refuse a
+ * ruleset that carries AST v2 statements unless a daemon has registered on
+ * its control socket with at least the minimum protocol version. Dry-runs are
+ * always allowed — they render the kernel script plus the DPI policy bundle
+ * for review without touching the dataplane.
+ *
+ * Registration protocol (AF_UNIX stream, line-based JSON):
+ *
+ *   control plane -> daemon:  {"hello":1}\n
+ *   daemon        -> plane:   {"name":"nftmc-dpi","proto":N}\n
+ *
+ * The daemon counts as registered when it answers with a JSON object whose
+ * "proto" is an integer >= dpi_proto_min. Any other outcome (missing socket,
+ * timeout, malformed answer, older protocol) means "not registered" — the
+ * gate fails closed.
+ */
+#define NFTMC_DPI_GATE_DEFAULT_SOCKET "/run/nftmc-dpi/control.sock"
+#define NFTMC_DPI_PROTO_MIN_DEFAULT   1
+#define NFTMC_DPI_PROBE_TIMEOUT_MS    250
+
+/* Set from api.conf at startup (dpi_control_socket / dpi_proto_min /
+ * dpi_probe_timeout_ms). */
+void dpi_gate_configure(const char *socket_path, int proto_min, int timeout_ms);
+
+/* Minimum protocol version this build accepts from the daemon. */
+int dpi_gate_proto_min(void);
+
+/*
+ * Probe the daemon control socket. Returns 1 when a daemon with a sufficient
+ * protocol version answers, 0 otherwise; on failure a human-readable reason
+ * is written to err. *info_out (optional, caller frees) receives the daemon's
+ * identity document on success.
+ */
+int dpi_gate_probe(char *err, size_t errcap, json_value_t **info_out);
+
 #endif /* NFTMC_DPI_H */
