@@ -172,6 +172,33 @@ In the rule AST, `{"@set":"blocked4"}` as a match `right` value (for example
 with `op:"in"` or `"!="`) renders `@blocked4`; inline `{"set":[...]}` remains
 unchanged.
 
+#### System-owned sets (v1.2.0+)
+
+Some sets belong to nftmc itself, not to tenant configuration. The
+`nftmc-dpi` quarantine feedback loop (ROADMAP-2.0 Milestone 2) provisions
+`dpi_quarantine4` / `dpi_quarantine6` — timed elements holding sources
+flagged by the DPI daemon — and they are tagged `nft_sets.system_owned`.
+Semantics:
+
+- **Names reserved**: `dpi_quarantine4` / `dpi_quarantine6` can never be
+  tenant-created, updated or imported (`403` / import rejection).
+- **Read-only for tenants**: mutating a system-owned set (definition,
+  elements) returns `403 {"...":"System-owned set is read-only"}`; reads
+  stay available.
+- **Excluded from configuration flow**: system-owned sets do not appear in
+  export/transfer documents, so set diffs, rollouts and rollbacks never see
+  or move them. They are node-local operational state (node databases are
+  not replicated).
+- **Read-only view**: `GET /tables/{table_id}/sets?system=true` lists the
+  system-owned sets of a table (default list excludes them; set objects
+  carry `system_owned`).
+- **Still rendered**: system-owned sets are part of their table's nft
+  definition and render into the ruleset like any other set (rules reference
+  them as `@dpi_quarantine4`).
+
+The quarantine feedback loop itself (daemon verdict → element insertion with
+timeout + its own audit trail) lands with the `nftmc-dpi` daemon.
+
 ### Export / import
 
 | Method | Path | Body |

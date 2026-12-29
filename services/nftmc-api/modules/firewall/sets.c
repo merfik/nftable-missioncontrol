@@ -110,6 +110,12 @@ int nft_set_name_is_valid(const char *name) {
     return 1;
 }
 
+int nft_set_name_is_system(const char *name) {
+    if (!name) return 0;
+    return strcmp(name, NFTMC_DPI_QUARANTINE_SET4) == 0 ||
+           strcmp(name, NFTMC_DPI_QUARANTINE_SET6) == 0;
+}
+
 int nft_set_flags_normalize(const char *flags_csv, char *out, size_t cap) {
     if (!out || cap == 0) return -1;
     out[0] = '\0';

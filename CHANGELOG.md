@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- System-owned named sets (ROADMAP-2.0 Milestone 2, schema v16):
+  `nft_sets.system_owned` tags sets that belong to nftmc itself — the
+  `nftmc-dpi` quarantine feedback loop will provision `dpi_quarantine4` /
+  `dpi_quarantine6` there. Those names are reserved (tenant create/import
+  rejected), system-owned sets are read-only for tenants (`403` on mutation),
+  excluded from export/transfer documents (set diffs, rollouts and rollbacks
+  never move them) and listed via the read-only view
+  `GET /tables/{id}/sets?system=true`; they still render into their table's
+  ruleset. New migration `migrate_v16_dpi_system_sets.sql` (runner +
+  test-migrations.sh wired); `nft_set_name_is_system()` helper with unit
+  tests; `docs/API.md` documents the semantics.
 - `deploy/terminal-probe.py`: dependency-free harness that measures the
   WebSocket terminal reconnect SLO (≤ 30 s). It authenticates to
   `/api/v1/terminal` with the bearer-token subprotocol, reconnects with the
