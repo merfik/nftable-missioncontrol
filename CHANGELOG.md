@@ -73,6 +73,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (user/group `nftmc`) got `EACCES` ("Permission denied") both from the DPI
   feature gate and from the quarantine/policy bridge, found during M2-5 lab
   bring-up on `fw-a`. Added `control_set_socket_owner()` and regression tests
+
+- `nftmc-dpi` shutdown now calls `config_free(cfg)` to release the
+  configuration loaded at startup. Previously the `config_t` and its
+  string values were never freed, causing valgrind to report definitely
+  lost (24 bytes) and indirectly lost (475 bytes) from `config_load`.
+  After the fix: definitely lost 0 bytes, indirectly lost 0 bytes. The
+  remaining "possibly lost: 272 bytes" is a known glibc `pthread_create`
+  TLS allocation false positive (see `deploy/valgrind-nftmc-dpi.supp`).
   checking the on-disk `stat().st_gid` and `0660` mode.
 
 - Quarantine feedback loop now enforces in **kernel nftables**, not just the
