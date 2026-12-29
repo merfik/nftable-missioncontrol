@@ -240,10 +240,13 @@ static void *conn_thread(void *arg) {
     }
 done:
     free(line);
-    /* The connection thread owns its fd: close it here (exactly once), then
-       mark the registry entry dead for the reaper to join + free. */
+    /* The connection thread owns its fd. Close it under the registry lock so
+       it can never interleave with a broadcast send() on the same fd, then
+       mark the entry dead for the reaper (runtime) or control_stop (join). */
+    pthread_mutex_lock(&cs->lock);
     close(fd);
     atomic_store_explicit(&conn->dead, 1, memory_order_release);
+    pthread_mutex_unlock(&cs->lock);
     return NULL;
 }
 
@@ -334,16 +337,21 @@ size_t control_broadcast(control_server_t *cs, const json_value_t *msg) {
     conn_t **pp = &cs->conns;
     while (*pp) {
         conn_t *c = *pp;
+        if (atomic_load_explicit(&c->dead, memory_order_acquire)) {
+            /* Thread exited (fd closed under this lock); the reaper joins
+               and frees it — just skip it here. */
+            pp = &c->next;
+            continue;
+        }
         int rc = conn_write(c->fd, s);
         if (rc == 0) rc = conn_write(c->fd, "\n");
         if (rc == 0) {
             ok++;
             pp = &c->next;
         } else {
-            /* Peer gone: drop the connection from the registry. */
-            *pp = c->next;
-            close(c->fd);
-            free(c);
+            /* Peer gone: the conn thread observes the broken pipe and runs
+               its own exit path (close + dead) — drop nothing here. */
+            pp = &c->next;
         }
     }
     pthread_mutex_unlock(&cs->lock);
@@ -466,11 +474,20 @@ void control_stop(control_server_t *cs) {
     close(cs->lfd);
     if (cs->accept_running) pthread_join(cs->accept_tid, NULL);
 
-    /* The conn threads own their fds: they observe `stopping` within ~200 ms
-       (SO_RCVTIMEO), close the fd and mark the entry dead. Reaping joins and
-       frees them all — control_stop never closes a fd another thread may
-       still be reading. */
-    reap_conns(cs);
+    /* Take the registry and join every connection thread: each observes
+       `stopping` within ~200 ms (SO_RCVTIMEO), closes its own fd under the
+       registry lock and exits. control_stop never closes a fd another thread
+       may still be using. */
+    pthread_mutex_lock(&cs->lock);
+    conn_t *list = cs->conns;
+    cs->conns = NULL;
+    pthread_mutex_unlock(&cs->lock);
+    while (list) {
+        conn_t *next = list->next;
+        pthread_join(list->tid, NULL);
+        free(list); /* fd: closed by the thread itself */
+        list = next;
+    }
 
     if (cs->hb_running) pthread_join(cs->hb_tid, NULL);
 
