@@ -276,7 +276,8 @@ static int insert_element(long set_id, const char *ip, long timeout) {
     if (!conn) return -1;
     MYSQL_STMT *stmt = db_prepare(conn,
         "INSERT INTO nft_set_elements (set_id,elem_value,timeout_secs) "
-        "VALUES (?,?,?) ON DUPLICATE KEY UPDATE timeout_secs=VALUES(timeout_secs)");
+        "VALUES (?,?,?) ON DUPLICATE KEY UPDATE "
+        "timeout_secs=VALUES(timeout_secs), created_at=CURRENT_TIMESTAMP");
     int rc = -1;
     if (stmt) {
         rc = db_stmt_exec(stmt, 1, &set_id, 2, &ip, 1, &timeout);

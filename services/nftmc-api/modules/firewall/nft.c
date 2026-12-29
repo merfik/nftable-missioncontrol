@@ -486,9 +486,19 @@ static int load_table_sets(db_pool_t *pool, int table_id, table_sets_t *out) {
         const char *tval = json_get_string(row, "timeout_secs", NULL);
         out->sets[i].timeout = tval ? atoi(tval) : 0;
 
+        /* Timed elements carry their absolute insert/refresh time in
+         * created_at (refreshed on upsert). Render only unexpired elements
+         * with their remaining TTL so a full apply neither resurrects
+         * expired quarantine entries nor resets live ones to full timeout. */
         MYSQL_STMT *estmt = db_prepare(conn,
-            "SELECT elem_value,timeout_secs FROM nft_set_elements "
-            "WHERE set_id=? ORDER BY elem_value ASC, id ASC");
+            "SELECT elem_value, "
+            "CASE WHEN timeout_secs IS NULL OR timeout_secs <= 0 THEN 0 "
+            "ELSE GREATEST(1, timeout_secs - "
+            "TIMESTAMPDIFF(SECOND, created_at, NOW())) END AS rem_timeout "
+            "FROM nft_set_elements WHERE set_id=? "
+            "AND (timeout_secs IS NULL OR timeout_secs <= 0 "
+            "OR UNIX_TIMESTAMP(created_at) + timeout_secs > UNIX_TIMESTAMP()) "
+            "ORDER BY elem_value ASC, id ASC");
         json_value_t *erows = NULL;
         int erc = estmt ? db_stmt_query(estmt, &erows, 1, &set_id) : -1;
         if (estmt) db_stmt_close(estmt);
@@ -511,7 +521,7 @@ static int load_table_sets(db_pool_t *pool, int table_id, table_sets_t *out) {
         for (size_t j = 0; j < ec; j++) {
             json_value_t *er = erows->data.array.items[j];
             els[j].value = json_get_string(er, "elem_value", NULL);
-            const char *et = json_get_string(er, "timeout_secs", NULL);
+            const char *et = json_get_string(er, "rem_timeout", NULL);
             els[j].timeout = et ? atoi(et) : 0;
         }
         out->element_specs[i] = els;
