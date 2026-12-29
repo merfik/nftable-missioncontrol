@@ -205,23 +205,24 @@ static long ensure_system_set(int v6, char *family_out, size_t fam_cap,
         return -1;
     }
     long set_id = -1;
-    MYSQL_STMT *stmt = db_prepare(conn,
-        "SELECT t.id, t.family FROM nft_tables t "
-        "WHERE t.tenant_id=1 AND t.name=? AND t.family IN ('ip','ip6','inet') "
-        "ORDER BY IF(t.family='inet',0,1), t.id ASC LIMIT 1");
     json_value_t *row = NULL;
     int table_id = -1;
     char family[8] = "";
-    if (stmt) {
-        if (db_stmt_query_single(stmt, &row, 2, g_bridge.quarantine_table) == 0 &&
-            row && row->type == JSON_OBJECT) {
-            table_id = atoi(json_get_string(row, "id", "-1"));
-            snprintf(family, sizeof(family), "%s",
-                     json_get_string(row, "family", ""));
-        }
-        json_free(row);
-        db_stmt_close(stmt);
+    /* Look up the quarantine table with a plain query (db_query_single uses
+       mysql_query, not prepared statements). The prepared-statement result
+       path in db_stmt_query_va crashes on this server's MariaDB client
+       library; quarantine_table is internally controlled so plain SQL is safe. */
+    if (db_query_single(conn,
+            "SELECT t.id, t.family FROM nft_tables t "
+            "WHERE t.tenant_id=1 AND t.name='%s' AND t.family IN ('ip','ip6','inet') "
+            "ORDER BY IF(t.family='inet',0,1), t.id ASC LIMIT 1",
+            &row, g_bridge.quarantine_table) == 0 &&
+        row && row->type == JSON_OBJECT) {
+        table_id = atoi(json_get_string(row, "id", "-1"));
+        snprintf(family, sizeof(family), "%s",
+                 json_get_string(row, "family", ""));
     }
+    json_free(row);
     if (table_id <= 0 ||
         (strcmp(family, "ip") != 0 && strcmp(family, "ip6") != 0 &&
          strcmp(family, "inet") != 0)) {
@@ -235,34 +236,33 @@ static long ensure_system_set(int v6, char *family_out, size_t fam_cap,
         snprintf(family_out, fam_cap, "%s", family);
     /* existing set? */
     row = NULL;
-    stmt = db_prepare(conn,
-        "SELECT id,system_owned FROM nft_sets WHERE table_id=? AND name=?");
-    if (stmt) {
-        if (db_stmt_query_single(stmt, &row, 1, &table_id, 2, set_name) == 0 &&
-            row && row->type == JSON_OBJECT) {
-            set_id = atoi(json_get_string(row, "id", "-1"));
-            const char *so = json_get_string(row, "system_owned", "");
-            if (set_id > 0 && (!so || !*so)) {
-                if (err && errcap)
-                    snprintf(err, errcap,
-                             "set '%s' exists but is tenant-owned (conflict)",
-                             set_name);
-                set_id = -1;
-            }
+    if (db_query_single(conn,
+            "SELECT id,system_owned FROM nft_sets WHERE table_id=%d AND name='%s'",
+            &row, table_id, set_name) == 0 &&
+        row && row->type == JSON_OBJECT) {
+        set_id = atoi(json_get_string(row, "id", "-1"));
+        const char *so = json_get_string(row, "system_owned", "");
+        if (set_id > 0 && (!so || !*so)) {
+            if (err && errcap)
+                snprintf(err, errcap,
+                         "set '%s' exists but is tenant-owned (conflict)",
+                         set_name);
+            set_id = -1;
         }
-        json_free(row);
-        db_stmt_close(stmt);
     }
+    json_free(row);
     if (set_id <= 0) {
-        stmt = db_prepare(conn,
+        if (db_exec(conn,
             "INSERT INTO nft_sets (table_id,name,type,flags,timeout_secs,"
-            "system_owned,revision) VALUES (?,?,?,'timeout',?,'nftmc-dpi',1)");
-        if (stmt) {
-            long to = g_bridge.quarantine_timeout;
-            if (db_stmt_exec(stmt, 1, &table_id, 2, set_name, 2, type,
-                             1, &to) == 0)
-                set_id = (long)mysql_stmt_insert_id(stmt);
-            db_stmt_close(stmt);
+            "system_owned,revision) VALUES (%d,'%s','%s','timeout',%ld,'nftmc-dpi',1)",
+            table_id, set_name, type, g_bridge.quarantine_timeout) == 0) {
+            /* Fetch the insert id via a follow-up query. */
+            json_value_t *idrow = NULL;
+            if (db_query_single(conn, "SELECT LAST_INSERT_ID() AS id", &idrow) == 0 &&
+                idrow && idrow->type == JSON_OBJECT) {
+                set_id = atoi(json_get_string(idrow, "id", "-1"));
+            }
+            json_free(idrow);
         }
         if (set_id <= 0 && err && errcap)
             snprintf(err, errcap, "cannot create system set '%s'", set_name);
