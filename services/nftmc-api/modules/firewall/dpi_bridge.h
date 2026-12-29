@@ -45,4 +45,36 @@ int dpi_bridge_push_policy(const char *doc_json, char *err, size_t errcap);
 /* Milliseconds since the last daemon heartbeat; -1 when never seen. */
 long dpi_bridge_last_heartbeat_ms(void);
 
+/*
+ * Build the atomic nft batch for a quarantine feedback insertion:
+ * idempotently ensures the table and the system-owned timeout set exist in
+ * the kernel and adds/refreshes `<ip> timeout <timeout>s`. `family` must be
+ * ip/ip6/inet; `ip` is validated with inet_pton and re-formatted with
+ * inet_ntop (never interpolated raw). Returns 0, or -1 on invalid input or
+ * buffer too small. Pure function (unit-testable).
+ */
+int dpi_bridge_render_quarantine_nft(const char *family, const char *table,
+                                     int v6, const char *ip, long timeout,
+                                     long default_timeout,
+                                     char *out, size_t cap);
+
+/*
+ * Push one validated quarantine element to the kernel immediately via the
+ * atomic nft batch above. Dedups per IP within a short cooldown so packet
+ * bursts collapse into one nft invocation. Returns 0 when pushed, 1 when
+ * suppressed by the cooldown (already fresh in the kernel), -1 on failure
+ * (err filled). Uses default_timeout when timeout <= 0.
+ */
+int dpi_bridge_push_quarantine_kernel(const char *family, const char *table,
+                                      int v6, const char *ip, long timeout,
+                                      long default_timeout,
+                                      char *err, size_t errcap);
+
+/*
+ * Override the nft script executor used by the quarantine feedback loop
+ * (default NULL => nft_apply_file, which runs `sudo -n nft -f`). Test-only:
+ * lets unit tests capture the generated script without root or nftables.
+ */
+void dpi_bridge_set_nft_apply_hook(int (*fn)(const char *filepath));
+
 #endif /* NFTMC_DPI_BRIDGE_H */
