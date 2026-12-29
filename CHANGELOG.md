@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Plaintext/metadata dissectors for `nftmc-dpi`
+  (`services/nftmc-dpi/dissect.{h,c}`, ROADMAP-2.0 Milestone 2): TLS
+  ClientHello (SNI, first ALPN, effective version, GREASE-filtered cipher /
+  extension counts, and the full **JA4 fingerprint per the FoxIO
+  specification** — sorted cipher/extension hashes with SNI+ALPN excluded
+  from the extension hash and signature algorithms appended in wire order),
+  HTTP/1.1 requests (method, URI, Host, User-Agent) and DNS queries (QNAME,
+  QTYPE/QCLASS). Pure parsing — no kernel dependencies; fragmented PDUs are
+  rejected, not partially parsed (reassembly belongs to the Milestone 3
+  TPROXY path). New ctest suite `dpi_dissect` (60 checks) anchored on the
+  spec's worked example (`t13d1516h2_8daaf6152771_e5627efa2ab1`), GREASE
+  filtering, ALPN two-character rules, malformed-input rejection.
 - `nftmc-dpi` daemon skeleton (`services/nftmc-dpi/`, ROADMAP-2.0 Milestone
   2): the standalone C17 inspection daemon co-located with `nftmc-api` on
   enforcement points. AF_UNIX control socket with the line-based JSON
