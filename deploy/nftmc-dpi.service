@@ -5,7 +5,9 @@ After=network.target nftmc-api.service
 Wants=nftmc-api.service
 
 [Service]
-Type=simple
+# Type=notify: the daemon emits READY=1 only after the control socket is
+# listening and (in DPI builds) the NFQUEUE worker has started.
+Type=notify
 User=nftmc-dpi
 Group=nftmc-dpi
 # The daemon reads the control plane's policy artifact (nftmc:nftmc 0640) and
@@ -14,6 +16,16 @@ SupplementaryGroups=nftmc
 ExecStart=/opt/nftmc/bin/nftmc-dpi /etc/nftmc-dpi/dpi.conf
 Restart=always
 RestartSec=2
+# External watchdog (covers a frozen/SIGSTOP'd process, where the internal
+# watchdog thread cannot run): the daemon feeds WATCHDOG=1 over $NOTIFY_SOCKET
+# every ~watchdog_timeout_ms/2 while its loops are live. If they stop (whole
+# process frozen, or internal thread stuck), systemd SIGKILLs the unit after
+# WatchdogSec -> the NFQUEUE socket closes -> queues unbind -> `queue ... bypass`
+# fails traffic open; Restart=always brings a fresh daemon up.
+# Keep WatchdogSec comfortably above ~2x (watchdog_timeout_ms / 2) from
+# nftmc-dpi.conf (default: pings every 5s, WatchdogSec 20s).
+WatchdogSec=20s
+WatchdogSignal=SIGKILL
 RuntimeDirectory=nftmc-dpi
 RuntimeDirectoryMode=0755
 # NFQUEUE binding + raw packet access for the Milestone 2 worker; granted up

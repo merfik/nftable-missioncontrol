@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `nftmc-dpi` NFQUEUE verdict path now passes the **L4 transport payload**
+  (`dpi_flow_l7_payload()`: past the IPv4 IHL or IPv6 header + extension
+  headers and the TCP data offset / 8-byte UDP header) to the TLS/HTTP/DNS
+  dissectors instead of the start of the IP packet, where the IP header
+  (e.g. `0x45`) prevented TLS matches and caused bogus HTTP attempts.
+  Previously L7 `l7_match` / quarantine rules could never match on live
+  traffic. Also fixed IPv6 extension-header length math in
+  `dpi_flow_from_packet()` (`Hdr Ext Len` is in 8-octet units *excluding* the
+  first 8 octets, i.e. `(len + 1) * 8`, previously `(len + 2) * 8` which read
+  L4 ports 8 bytes past the transport header when extension headers were
+  present). Added L4 slicing + slice-to-dissector-to-verdict unit tests.
+- `nftmc-dpi` fail-open hardening for stop **and hang** (ROADMAP-2.0 M2 exit
+  gate): liveness now tracks separate control and NFQUEUE worker epochs
+  (control epoch beeped by the periodic tick thread even with zero client
+  requests or `heartbeat_interval_ms = 0`, previously an idle daemon could
+  self-kill; tick thread joins promptly on shutdown). The daemon now speaks
+  `sd_notify` over `$NOTIFY_SOCKET` directly (no libsystemd dependency):
+  `READY=1` once socket + worker are up, `WATCHDOG=1` every
+  `watchdog_timeout_ms/2`, `STOPPING=1` on clean shutdown; unit switched to
+  `Type=notify` with `WatchdogSec=20s` and `WatchdogSignal=SIGKILL` so a
+  frozen or `SIGSTOP`'d daemon is killed by systemd within `WatchdogSec` and
+  its NFQUEUE socket closes (`queue … bypass` fails traffic open). SIGTERM/
+  SIGINT are now blocked before spawning threads so `sigwait()` performs
+  deterministic clean shutdown instead of leaving unblocked worker threads
+  to take the signal with default disposition. New ctest coverage for dual
+  epochs, notify datagrams and idle control liveness.
+- CI: new `dpi-build` job builds and runs ctest with `-DENABLE_DPI=ON`
+  (`libnetfilter-queue-dev`, `libmnl-dev`) so the NFQUEUE worker (`nfqueue.c`)
+  and the full `nftmc-dpi` binary are compiled in CI, not only locally.
+
 ### Added
 - Control-plane DPI bridge (ROADMAP-2.0 Milestone 2): `dpi_bridge` in
   `nftmc-api` keeps a resident session to the daemon's control socket —

@@ -299,17 +299,39 @@ static void *accept_thread(void *arg) {
 static void *hb_thread(void *arg) {
     control_server_t *cs = (control_server_t *)arg;
     long interval = cs->heartbeat_interval_ms;
+    /* Beep the control liveness epoch at least every timeout_ms/3 even when
+       the heartbeat interval is configured longer (or 0): the control
+       thread's liveness must not depend on clients sending requests. */
+    long step = interval;
+    if (cs->watchdog && cs->watchdog->timeout_ms > 0) {
+        long max_step = cs->watchdog->timeout_ms / 3;
+        if (max_step < 50) max_step = 50;
+        if (step <= 0 || step > max_step) step = max_step;
+    }
+    long long last_beep = watchdog_monotonic_ms();
+    long long last_emit = last_beep;
     while (!atomic_load_explicit(&cs->stopping, memory_order_relaxed)) {
-        struct timespec ts = { interval / 1000, (interval % 1000) * 1000000L };
+        /* Sleep in short slices so control_stop() joins within ~100 ms even
+           when `step` or `interval` is many seconds. */
+        struct timespec ts = { 0, 100 * 1000000L };
         nanosleep(&ts, NULL);
         if (atomic_load_explicit(&cs->stopping, memory_order_relaxed)) break;
-        control_heartbeat_tick(cs);
+        long long now = watchdog_monotonic_ms();
+        if (cs->watchdog && now - last_beep >= step) {
+            last_beep = now;
+            watchdog_beep(cs->watchdog);
+        }
+        if (interval > 0 && now - last_emit >= interval) {
+            last_emit = now;
+            control_heartbeat_tick(cs);
+        }
     }
     return NULL;
 }
 
 void control_heartbeat_tick(control_server_t *cs) {
     if (!cs) return;
+    if (cs->watchdog) watchdog_beep(cs->watchdog);
     char ck[65] = "";
     unsigned long long gen = 0;
     policy_store_snapshot(cs->store, NULL, ck, &gen);
@@ -459,7 +481,10 @@ control_server_t *control_start(const control_config_t *cfg, char *err, size_t e
         return NULL;
     }
     cs->accept_running = 1;
-    if (cs->heartbeat_interval_ms > 0 &&
+    /* Run the periodic tick thread even when heartbeat emission is disabled
+       (interval 0) as long as a watchdog is wired: it is what beeps the
+       control liveness epoch on an otherwise idle daemon. */
+    if ((cs->heartbeat_interval_ms > 0 || cs->watchdog != NULL) &&
         pthread_create(&cs->hb_tid, NULL, hb_thread, cs) == 0) {
         cs->hb_running = 1;
     }

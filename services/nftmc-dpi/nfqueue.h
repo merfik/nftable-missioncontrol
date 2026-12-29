@@ -33,6 +33,7 @@ typedef struct nfq_worker nfq_worker_t;
 typedef struct {
     policy_store_t *store;      /* current policy (generation-checked) */
     control_server_t *control;  /* quarantine event emission */
+    watchdog_t *watchdog;       /* optional worker-loop liveness epoch */
     int queue_maxlen;           /* packets per kernel queue (default 5000) */
     int fail_open;              /* 1: full queue => accept (default);
                                    0: full queue => drop (roadmap drop policy) */

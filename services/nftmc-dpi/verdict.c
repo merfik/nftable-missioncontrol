@@ -39,7 +39,9 @@ int dpi_flow_from_packet(const uint8_t *payload, size_t len, dpi_flow_t *flow) {
                     continue;
                 }
                 if (l4 + 2 > len) return -1;
-                size_t hlen = (size_t)(payload[l4 + 1] + 2) * 8;
+                /* RFC 8200 Hdr Ext Len: 8-octet units EXCLUDING the first
+                   8 octets (0 => 8-byte header). */
+                size_t hlen = (size_t)(payload[l4 + 1] + 1) * 8;
                 if (hlen < 8 || l4 + hlen > len) return -1;
                 flow->proto = payload[l4 + 0];
                 l4 += hlen;
@@ -66,6 +68,55 @@ int dpi_flow_from_packet(const uint8_t *payload, size_t len, dpi_flow_t *flow) {
         flow->sport = (uint16_t)((payload[ihl] << 8) | payload[ihl + 1]);
         flow->dport = (uint16_t)((payload[ihl + 2] << 8) | payload[ihl + 3]);
     }
+    return 0;
+}
+
+int dpi_flow_l7_payload(const uint8_t *pkt, size_t len, const dpi_flow_t *flow,
+                        const uint8_t **out, size_t *out_len) {
+    if (!pkt || !flow || !out || !out_len || len < 1) return -1;
+
+    size_t l4 = 0;
+    if (!flow->is_ipv6) {
+        size_t ihl = (size_t)(pkt[0] & 0x0f) * 4;
+        if ((pkt[0] >> 4) != 4 || ihl < 20 || ihl > len) return -1;
+        l4 = ihl;
+    } else {
+        if (len < 40 || (pkt[0] >> 4) != 6) return -1;
+        l4 = 40;
+        uint8_t proto = pkt[6];
+        for (int guard = 0; guard < 4; guard++) {
+            if (proto == 6 || proto == 17) break;
+            if (proto == 44) { /* fragment: 8 bytes fixed */
+                if (l4 + 8 > len) return -1;
+                proto = pkt[l4];
+                l4 += 8;
+                continue;
+            }
+            if (proto == 0 || proto == 43 || proto == 60 || proto == 135) {
+                if (l4 + 2 > len) return -1;
+                size_t hlen = (size_t)(pkt[l4 + 1] + 1) * 8;
+                if (hlen < 8 || l4 + hlen > len) return -1;
+                proto = pkt[l4];
+                l4 += hlen;
+                continue;
+            }
+            /* ESP/AH/other: opaque transport, no further header walk */
+            break;
+        }
+    }
+
+    size_t off = l4;
+    if (flow->proto == 6) { /* TCP: honor data offset */
+        if (l4 + 20 > len) return -1;
+        size_t doff = (size_t)(pkt[l4 + 12] >> 4) * 4;
+        if (doff < 20 || l4 + doff > len) return -1;
+        off = l4 + doff;
+    } else if (flow->proto == 17) { /* UDP: 8-byte header */
+        if (l4 + 8 > len) return -1;
+        off = l4 + 8;
+    }
+    *out = pkt + off;
+    *out_len = len - off;
     return 0;
 }
 

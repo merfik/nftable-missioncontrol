@@ -36,6 +36,15 @@
 int main(int argc, char **argv) {
     openlog(NFTMC_DPI_NAME, LOG_PID, LOG_DAEMON);
 
+    /* Block SIGTERM/SIGINT BEFORE spawning any threads so every worker /
+       watchdog / connection thread inherits the blocked mask and sigwait()
+       below owns signal-driven shutdown (clean NFQUEUE unbind + socket close). */
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGTERM);
+    sigaddset(&set, SIGINT);
+    pthread_sigmask(SIG_BLOCK, &set, NULL);
+
     const char *cfg_path = (argc > 1 && argv[1] && *argv[1]) ? argv[1] : DEFAULT_CONFIG;
     config_t *cfg = config_load(cfg_path); /* NULL => defaults */
 
@@ -96,6 +105,7 @@ int main(int argc, char **argv) {
     nfq_config_t nqcfg = {
         .store = &store,
         .control = cs,
+        .watchdog = &wd,
         .queue_maxlen = config_get_int(cfg, "queue_maxlen", 5000),
         .fail_open = config_get_int(cfg, "queue_fail_open", 1),
         .quarantine_timeout = config_get_int(cfg, "quarantine_timeout", 3600),
@@ -110,11 +120,9 @@ int main(int argc, char **argv) {
     }
 #endif
 
-    sigset_t set;
-    sigemptyset(&set);
-    sigaddset(&set, SIGTERM);
-    sigaddset(&set, SIGINT);
-    pthread_sigmask(SIG_BLOCK, &set, NULL);
+    /* Tell systemd (Type=notify / WatchdogSec) that startup completed;
+       watchdog_thread feeds WATCHDOG=1 while the loops are alive. */
+    systemd_notify("READY=1");
 
     syslog(LOG_INFO,
            "nftmc-dpi %s listening on %s (proto %d, heartbeat %d ms, watchdog %d ms)",
@@ -122,6 +130,7 @@ int main(int argc, char **argv) {
 
     int sig = 0;
     sigwait(&set, &sig);
+    systemd_notify("STOPPING=1");
     syslog(LOG_INFO, "nftmc-dpi: signal %d, shutting down", sig);
 
 #ifdef NFTMC_DPI_NFQUEUE

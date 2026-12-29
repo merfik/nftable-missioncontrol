@@ -52,6 +52,17 @@ typedef struct {
  */
 int dpi_flow_from_packet(const uint8_t *payload, size_t len, dpi_flow_t *flow);
 
+/*
+ * Return the L4 transport payload (TCP payload after the data offset, UDP
+ * payload after the 8-byte header, or the remaining L4 bytes for other
+ * protocols) of a packet starting at the IP header. The dissectors take L4
+ * payloads, NOT IP packets — passing `payload` directly never matches.
+ * Returns 0 and sets *out / *out_len (possibly length 0, never out of bounds),
+ * or -1 when headers are truncated/malformed. Pure logic (unit-testable).
+ */
+int dpi_flow_l7_payload(const uint8_t *pkt, size_t len, const dpi_flow_t *flow,
+                        const uint8_t **out, size_t *out_len);
+
 /* Source address as text (inet_ntop); returns buf. */
 const char *dpi_flow_src_text(const dpi_flow_t *flow, char *buf, size_t cap);
 
