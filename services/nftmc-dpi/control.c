@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <syslog.h>
 #include <unistd.h>
@@ -24,6 +25,7 @@
 typedef struct conn {
     int fd;
     pthread_t tid;
+    atomic_int dead;   /* thread exited; the thread closed the fd itself */
     struct conn *next;
 } conn_t;
 
@@ -71,18 +73,26 @@ static int conn_write_json(int fd, const json_value_t *obj) {
     return rc;
 }
 
-static void conn_remove(control_server_t *cs, int fd) {
+/*
+ * Reap connections whose thread has exited: join and free them. Called from
+ * the accept loop (keeps the registry bounded when peers disconnect) and from
+ * control_stop (joins everything still alive). conn threads own their fd and
+ * close it themselves, so nothing here touches fds — no close-during-recv.
+ */
+static void reap_conns(control_server_t *cs) {
     pthread_mutex_lock(&cs->lock);
     conn_t **pp = &cs->conns;
     while (*pp) {
-        if ((*pp)->fd == fd) {
-            conn_t *dead = *pp;
-            *pp = dead->next;
-            close(dead->fd);
-            free(dead);
-            break;
+        conn_t *c = *pp;
+        if (atomic_load_explicit(&c->dead, memory_order_acquire)) {
+            *pp = c->next;
+            pthread_mutex_unlock(&cs->lock);
+            pthread_join(c->tid, NULL);
+            pthread_mutex_lock(&cs->lock);
+            free(c);
+        } else {
+            pp = &c->next;
         }
-        pp = &(*pp)->next;
     }
     pthread_mutex_unlock(&cs->lock);
 }
@@ -186,25 +196,31 @@ static void handle_line(control_server_t *cs, int fd, const char *line, size_t l
 typedef struct {
     control_server_t *cs;
     int fd;
+    conn_t *conn;
 } conn_arg_t;
 
 static void *conn_thread(void *arg) {
     conn_arg_t *ca = (conn_arg_t *)arg;
     control_server_t *cs = ca->cs;
     int fd = ca->fd;
+    conn_t *conn = ca->conn;
     free(ca);
+
+    /* Bounded recv so the stopping flag is observed within ~200 ms. */
+    struct timeval tv = { .tv_sec = 0, .tv_usec = 200000 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     char buf[CONTROL_READ_CHUNK];
     char *line = malloc(CONTROL_MAX_LINE);
     size_t line_len = 0;
-    if (!line) {
-        conn_remove(cs, fd);
-        return NULL;
-    }
-    for (;;) {
+    if (!line) goto done;
+    while (!atomic_load_explicit(&cs->stopping, memory_order_relaxed)) {
         ssize_t n = recv(fd, buf, sizeof(buf), 0);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break; /* EOF/error: peer gone */
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            break; /* error: peer gone */
+        }
+        if (n == 0) break; /* EOF: peer gone */
         for (ssize_t i = 0; i < n; i++) {
             if (buf[i] == '\n') {
                 /* json_parse requires the input NUL-terminated within len+1
@@ -222,10 +238,12 @@ static void *conn_thread(void *arg) {
             }
         }
     }
-    line_len = 0;
 done:
     free(line);
-    conn_remove(cs, fd);
+    /* The connection thread owns its fd: close it here (exactly once), then
+       mark the registry entry dead for the reaper to join + free. */
+    close(fd);
+    atomic_store_explicit(&conn->dead, 1, memory_order_release);
     return NULL;
 }
 
@@ -235,8 +253,12 @@ static void *accept_thread(void *arg) {
     control_server_t *cs = (control_server_t *)arg;
     while (!atomic_load_explicit(&cs->stopping, memory_order_relaxed)) {
         struct pollfd pfd = { .fd = cs->lfd, .events = POLLIN, .revents = 0 };
-        int pr = poll(&pfd, 1, 200);
-        if (pr <= 0) continue;
+        poll(&pfd, 1, 200);
+        /* Keep the registry bounded: join + free connections whose peer
+           disconnected (their threads closed the fd and marked dead). */
+        reap_conns(cs);
+        if (atomic_load_explicit(&cs->stopping, memory_order_relaxed)) break;
+        if (pfd.revents == 0) continue;
         int cfd = accept(cs->lfd, NULL, NULL);
         if (cfd < 0) {
             if (errno == EINTR || errno == EAGAIN) continue;
@@ -249,12 +271,19 @@ static void *accept_thread(void *arg) {
         if (!ca) { close(cfd); free(c); continue; }
         ca->cs = cs;
         ca->fd = cfd;
+        ca->conn = c;
         pthread_mutex_lock(&cs->lock);
         c->next = cs->conns;
         cs->conns = c;
         pthread_mutex_unlock(&cs->lock);
         if (pthread_create(&c->tid, NULL, conn_thread, ca) != 0) {
-            conn_remove(cs, cfd);
+            pthread_mutex_lock(&cs->lock);
+            conn_t **pp = &cs->conns;
+            while (*pp && *pp != c) pp = &(*pp)->next;
+            if (*pp == c) *pp = c->next;
+            pthread_mutex_unlock(&cs->lock);
+            close(cfd);
+            free(c);
             free(ca);
             continue;
         }
@@ -409,7 +438,10 @@ control_server_t *control_start(const control_config_t *cfg, char *err, size_t e
        effort when the group/user layout differs (dev machines). */
     chmod(cs->socket_path, 0660);
     struct group *g = getgrnam("nftmc");
-    if (g) fchown(cs->lfd, -1, g->gr_gid);
+    if (g) {
+        int rc = fchown(cs->lfd, -1, g->gr_gid);
+        (void)rc;
+    }
 
     if (pthread_create(&cs->accept_tid, NULL, accept_thread, cs) != 0) {
         if (err && errcap) snprintf(err, errcap, "accept thread: %s", strerror(errno));
@@ -434,19 +466,12 @@ void control_stop(control_server_t *cs) {
     close(cs->lfd);
     if (cs->accept_running) pthread_join(cs->accept_tid, NULL);
 
-    /* Close every connection; the conn threads then observe EOF and exit. */
-    pthread_mutex_lock(&cs->lock);
-    conn_t *c = cs->conns;
-    cs->conns = NULL;
-    pthread_mutex_unlock(&cs->lock);
-    while (c) {
-        conn_t *next = c->next;
-        shutdown(c->fd, SHUT_RDWR);
-        close(c->fd);
-        pthread_join(c->tid, NULL);
-        free(c);
-        c = next;
-    }
+    /* The conn threads own their fds: they observe `stopping` within ~200 ms
+       (SO_RCVTIMEO), close the fd and mark the entry dead. Reaping joins and
+       frees them all — control_stop never closes a fd another thread may
+       still be reading. */
+    reap_conns(cs);
+
     if (cs->hb_running) pthread_join(cs->hb_tid, NULL);
 
     pthread_mutex_destroy(&cs->lock);
