@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `nftmc-dpi` daemon skeleton (`services/nftmc-dpi/`, ROADMAP-2.0 Milestone
+  2): the standalone C17 inspection daemon co-located with `nftmc-api` on
+  enforcement points. AF_UNIX control socket with the line-based JSON
+  protocol (hello/ping/policy + unsolicited heartbeat/quarantine events —
+  wire-compatible with the M1 feature gate), a policy store that validates
+  the `dpi_policy.json` schema + checksum and swaps atomically (rejected
+  pushes keep the previous policy; missing artifact starts empty —
+  fail-open), and a self-watchdog that exits on a stale main-loop epoch so
+  systemd restarts the daemon and the NFQUEUE `bypass` flag fails traffic
+  open again. Hardened `nftmc-dpi.service` (dedicated user, ambient
+  CAP_NET_ADMIN/CAP_NET_RAW, ProtectSystem=strict) + `/etc/nftmc-dpi/dpi.conf`
+  template; `deploy/install.sh` installs the daemon whenever the build ships
+  it. The NFQUEUE worker + dissectors land in the next Milestone 2 step. New
+  ctest suite `dpi_daemon` (in-process control server over a real socket:
+  protocol matrix, policy push/reject/lenient-checksum paths, heartbeat,
+  quarantine broadcast, watchdog decision logic). Design:
+  `docs/NFTMC-DPI.md`.
 - Shared `dpi_policy.json` contract (`shared/c/nftmc_dpi_policy.{h,c}`):
   single source of truth for the artifact the control plane emits and the
   `nftmc-dpi` daemon (Milestone 2) consumes — the checksum projection

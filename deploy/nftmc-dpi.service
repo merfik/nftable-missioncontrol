@@ -1,0 +1,31 @@
+[Unit]
+Description=nftmc-dpi inspection daemon (NFQUEUE/metadata DPI)
+Documentation=file:/usr/share/doc/nftable-missioncontrol/NFTMC-DPI.md
+After=network.target nftmc-api.service
+Wants=nftmc-api.service
+
+[Service]
+Type=simple
+User=nftmc-dpi
+Group=nftmc-dpi
+# The daemon reads the control plane's policy artifact (nftmc:nftmc 0640) and
+# hands its control socket to the API (group nftmc, 0660).
+SupplementaryGroups=nftmc
+ExecStart=/opt/nftmc/bin/nftmc-dpi /etc/nftmc-dpi/dpi.conf
+Restart=always
+RestartSec=2
+RuntimeDirectory=nftmc-dpi
+RuntimeDirectoryMode=0755
+# NFQUEUE binding + raw packet access for the Milestone 2 worker; granted up
+# front so the unit does not change when the worker lands.
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+ProtectSystem=strict
+ReadWritePaths=/run/nftmc-dpi
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

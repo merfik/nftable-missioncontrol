@@ -253,6 +253,40 @@ else
     chmod 0750 /opt/nftmc/bin/nftmc-api
 fi
 
+# ---------- nftmc-dpi daemon (ROADMAP-2.0 Milestone 2) ----------
+# Installed when the build/packages ship the daemon binary (source-tree builds
+# compile it alongside nftmc-api; DPI packages place it in bin/). Skipped
+# silently otherwise — the control plane's DPI feature gate stays closed until
+# a daemon registers, which is the safe default.
+DPI_BIN=""
+if [[ -n "${BUILD_DIR:-}" && -x "$BUILD_DIR/services/nftmc-dpi/nftmc-dpi" ]]; then
+    DPI_BIN="$BUILD_DIR/services/nftmc-dpi/nftmc-dpi"
+elif [[ -x "$PKG_ROOT/bin/nftmc-dpi" ]]; then
+    DPI_BIN="$PKG_ROOT/bin/nftmc-dpi"
+elif [[ -x /opt/nftmc/bin/nftmc-dpi ]]; then
+    DPI_BIN="/opt/nftmc/bin/nftmc-dpi"
+fi
+if [[ -n "$DPI_BIN" ]]; then
+    log_info "Installing nftmc-dpi daemon..."
+    id -u nftmc-dpi >/dev/null 2>&1 || \
+        useradd -r -s /usr/sbin/nologin -d /opt/nftmc nftmc-dpi
+    # Group nftmc: read the API's policy artifact (nftmc:nftmc 0640).
+    usermod -aG nftmc nftmc-dpi
+    install -m 0755 -o root -g root "$DPI_BIN" /opt/nftmc/bin/nftmc-dpi
+    install -d -m 0755 -o root -g root /etc/nftmc-dpi
+    if [[ ! -f /etc/nftmc-dpi/dpi.conf ]]; then
+        install -m 0644 "$SCRIPT_DIR/nftmc-dpi.conf" /etc/nftmc-dpi/dpi.conf
+    fi
+    # Policy artifact directory (the API writes dpi_policy.json here on apply;
+    # the daemon reads it at startup and on pushes).
+    install -d -m 0750 -o nftmc -g nftmc /var/lib/nftmc/dpi
+    install -m 0644 "$SCRIPT_DIR/nftmc-dpi.service" \
+        /etc/systemd/system/nftmc-dpi.service
+    systemctl daemon-reload
+    systemctl enable --now nftmc-dpi
+    log_info "nftmc-dpi enabled (control socket /run/nftmc-dpi/control.sock)"
+fi
+
 # ---------- configuration ----------
 log_info "Installing configuration..."
 if [[ ! -f /etc/nftmc/api.conf ]]; then

@@ -1,0 +1,4 @@
+add_executable(test_dpi_daemon test_dpi_daemon.c)
+target_include_directories(test_dpi_daemon PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(test_dpi_daemon PRIVATE nftmc_dpi nftmc_shared)
+add_test(NAME dpi_daemon COMMAND test_dpi_daemon)

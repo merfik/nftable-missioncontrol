@@ -1,0 +1,387 @@
+/* SPDX-License-Identifier: MIT */
+#define _GNU_SOURCE
+/* Integration tests for the nftmc-dpi control socket + policy store +
+ * watchdog decision logic (ROADMAP-2.0 Milestone 2). Runs the real control
+ * server in-process over a temp unix socket; no DB, no root, no NFQUEUE. */
+#include <poll.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include "control.h"
+#include "nftmc_dpi_policy.h"
+#include "policy_store.h"
+#include "watchdog.h"
+
+static int failures = 0;
+static int checks = 0;
+
+static void check(int cond, const char *what) {
+    checks++;
+    if (!cond) {
+        printf("FAIL: %s\n", what);
+        failures++;
+    }
+}
+
+/* ---------- test helpers ---------- */
+
+static int client_connect(const char *path) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int client_send(int fd, const char *s) {
+    size_t len = strlen(s), off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, s + off, len - off);
+        if (n <= 0) return -1;
+        off += (size_t)n;
+    }
+    return write(fd, "\n", 1) > 0 ? 0 : -1;
+}
+
+/* Read one \n-terminated line (2 s budget) and parse it. */
+static json_value_t *client_recv_json(int fd) {
+    static char buf[1 << 20];
+    size_t len = 0;
+    for (;;) {
+        struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+        int pr = poll(&pfd, 1, 2000);
+        if (pr <= 0) return NULL;
+        char tmp[4096];
+        ssize_t n = read(fd, tmp, sizeof(tmp));
+        if (n <= 0) return NULL;
+        for (ssize_t i = 0; i < n; i++) {
+            if (len + 1 < sizeof(buf)) buf[len++] = tmp[i];
+            if (tmp[i] == '\n') {
+                buf[len - 1] = '\0';
+                char *perr = NULL;
+                json_value_t *j = json_parse(buf, len - 1, &perr);
+                free(perr);
+                return j;
+            }
+        }
+    }
+}
+
+/* Build a schema-valid, checksummed policy document with one queue rule. */
+static json_value_t *make_policy(const char *mark, long long rule_id,
+                                 long long queue_num) {
+    json_value_t *doc = json_object();
+    json_object_set(doc, "version", json_number(1));
+    json_object_set(doc, "tenant_id", json_number(1));
+    json_value_t *st = json_object();
+    json_object_set(st, "type", json_string("dpi"));
+    json_object_set(st, "mode", json_string("queue"));
+    json_object_set(st, "queue_num", json_number((double)queue_num));
+    json_value_t *stmts = json_array();
+    json_array_push(stmts, st);
+    json_value_t *rule = json_object();
+    json_object_set(rule, "mark", json_string(mark));
+    json_object_set(rule, "rule_id", json_number((double)rule_id));
+    json_object_set(rule, "table", json_string("filter"));
+    json_object_set(rule, "chain", json_string("pre"));
+    json_object_set(rule, "chain_id", json_number(1));
+    json_object_set(rule, "statements", stmts);
+    json_value_t *rules = json_array();
+    json_array_push(rules, rule);
+    json_object_set(doc, "rules", rules);
+    json_object_set(doc, "count", json_number(1));
+    char sha[65];
+    if (dpi_policy_checksum(doc, sha, sizeof(sha)) == 0)
+        json_object_set(doc, "checksum", json_string(sha));
+    return doc;
+}
+
+static void write_policy_file(const char *path, const json_value_t *doc) {
+    char *s = json_stringify(doc, 0);
+    FILE *f = fopen(path, "w");
+    if (f) {
+        fputs(s, f);
+        fclose(f);
+    }
+    free(s);
+}
+
+static char *policy_text(const json_value_t *doc) {
+    return json_stringify(doc, 0);
+}
+
+/* ---------- tests ---------- */
+
+int main(void) {
+    char sock_path[128], pol_path[128];
+    snprintf(sock_path, sizeof(sock_path), "/tmp/nftmc-test-dpi-%d.sock", (int)getpid());
+    snprintf(pol_path, sizeof(pol_path), "/tmp/nftmc-test-dpi-%d.json", (int)getpid());
+    unlink(sock_path);
+    unlink(pol_path);
+
+    /* ---------- policy store: load, apply, snapshot ---------- */
+    {
+        json_value_t *doc = make_policy("0x01000000", 42, 2);
+        write_policy_file(pol_path, doc);
+
+        policy_store_t store;
+        policy_store_init(&store, pol_path);
+        char err[256];
+        check(policy_store_load(&store, err, sizeof(err)) == 0, "store loads artifact");
+        char ck[65];
+        unsigned long long gen = 0;
+        policy_store_snapshot(&store, NULL, ck, &gen);
+        check(strcmp(ck, json_get_string(doc, "checksum", "")) == 0,
+              "store checksum matches the document");
+        check(gen == 1, "load bumps generation once");
+
+        /* tampered push rejected */
+        json_value_t *bad = make_policy("0x01000001", 43, 3);
+        json_value_t *rules = json_object_get(bad, "rules");
+        json_object_set(rules->data.array.items[0], "mark", json_string("0x01000002"));
+        check(policy_store_apply_doc(&store, bad, err, sizeof(err)) != 0,
+              "tampered policy rejected");
+        policy_store_snapshot(&store, NULL, ck, &gen);
+        check(gen == 1, "rejected push leaves generation");
+
+        /* schema-invalid push rejected */
+        json_value_t *schema_bad = make_policy("0x01000003", 44, 4);
+        json_object_set(schema_bad, "count", json_number(9));
+        check(policy_store_apply_doc(&store, schema_bad, err, sizeof(err)) != 0,
+              "schema-invalid policy rejected");
+
+        /* valid push applied */
+        json_value_t *doc2 = make_policy("0x01000004", 45, 5);
+        check(policy_store_apply_doc(&store, doc2, err, sizeof(err)) == 0,
+              "valid policy applied");
+        policy_store_snapshot(&store, NULL, ck, &gen);
+        check(gen == 2, "applied push bumps generation");
+        check(strcmp(ck, json_get_string(doc2, "checksum", "")) == 0,
+              "checksum updated");
+
+        json_free(doc);
+        json_free(doc2);
+        json_free(bad);
+        json_free(schema_bad);
+        policy_store_free(&store);
+    }
+
+    /* ---------- missing artifact => empty policy ---------- */
+    {
+        policy_store_t store;
+        policy_store_init(&store, "/tmp/nftmc-test-dpi-absent.json");
+        char err[256];
+        check(policy_store_load(&store, err, sizeof(err)) != 0, "missing artifact -> -1");
+        char ck[65] = "x";
+        policy_store_snapshot(&store, NULL, ck, NULL);
+        check(ck[0] == '\0', "empty policy has empty checksum");
+        policy_store_free(&store);
+    }
+
+    /* ---------- watchdog decision ---------- */
+    check(!watchdog_is_stale(100, 150, 50), "fresh epoch not stale");
+    check(watchdog_is_stale(100, 151, 50), "aged epoch stale");
+    check(!watchdog_is_stale(100, 1000, 0), "timeout 0 disables");
+
+    /* ---------- control server over a real socket ---------- */
+    {
+        json_value_t *doc = make_policy("0x01000000", 42, 2);
+        write_policy_file(pol_path, doc);
+
+        policy_store_t store;
+        policy_store_init(&store, pol_path);
+        char err[256];
+        check(policy_store_load(&store, err, sizeof(err)) == 0, "store reloaded");
+
+        watchdog_t wd;
+        watchdog_init(&wd, 30000);
+
+        control_config_t cc = {
+            .socket_path = sock_path,
+            .proto_version = 1,
+            .daemon_version = "1.2.0-test",
+            .heartbeat_interval_ms = 0, /* manual ticks */
+            .store = &store,
+            .watchdog = &wd,
+        };
+        control_server_t *cs = control_start(&cc, err, sizeof(err));
+        check(cs != NULL, "control server starts");
+        if (!cs) {
+            printf("%d checks, %d failures\n", checks, failures);
+            return failures ? 1 : 0;
+        }
+        struct stat st;
+        check(stat(sock_path, &st) == 0 && S_ISSOCK(st.st_mode), "socket file exists");
+
+        int fd = client_connect(sock_path);
+        check(fd >= 0, "client connects");
+        if (fd >= 0) {
+            /* hello */
+            check(client_send(fd, "{\"hello\":1}") == 0, "hello sent");
+            json_value_t *r = client_recv_json(fd);
+            check(r != NULL, "hello answered");
+            if (r) {
+                check(strcmp(json_get_string(r, "name", ""), "nftmc-dpi") == 0,
+                      "hello name");
+                check(json_get_number(r, "proto", 0) == 1, "hello proto");
+                check(strcmp(json_get_string(r, "version", ""), "1.2.0-test") == 0,
+                      "hello version");
+                char ck[65];
+                policy_store_snapshot(&store, NULL, ck, NULL);
+                check(strcmp(json_get_string(r, "policy_checksum", ""), ck) == 0,
+                      "hello carries the loaded checksum");
+                check(json_get_number(r, "pid", 0) == getpid(), "hello pid");
+                json_free(r);
+            }
+
+            /* ping */
+            client_send(fd, "{\"ping\":1}");
+            r = client_recv_json(fd);
+            check(r && json_get_number(r, "pong", 0) == 1, "ping -> pong");
+            json_free(r);
+
+            /* malformed + unknown */
+            client_send(fd, "not json");
+            r = client_recv_json(fd);
+            check(r && strstr(json_get_string(r, "error", ""), "malformed") != NULL,
+                  "malformed rejected");
+            json_free(r);
+            client_send(fd, "{\"foo\":1}");
+            r = client_recv_json(fd);
+            check(r && strstr(json_get_string(r, "error", ""), "unknown") != NULL,
+                  "unknown request rejected");
+            json_free(r);
+
+            /* tampered policy push */
+            json_value_t *bad = make_policy("0x01000001", 43, 3);
+            json_value_t *brules = json_object_get(bad, "rules");
+            json_object_set(brules->data.array.items[0], "mark", json_string("0x01000009"));
+            char *bt = policy_text(bad);
+            char *bmsg = malloc(strlen(bt) + 64);
+            sprintf(bmsg, "{\"policy\":%s}", bt);
+            check(client_send(fd, bmsg) == 0, "tampered push sent");
+            r = client_recv_json(fd);
+            check(r && json_get_string(r, "policy_rejected", NULL) != NULL,
+                  "tampered push rejected over the wire");
+            json_free(r);
+            free(bmsg);
+            free(bt);
+            json_free(bad);
+
+            /* valid policy push (embedded checksum) */
+            json_value_t *doc2 = make_policy("0x01000005", 46, 7);
+            char *d2t = policy_text(doc2);
+            char *pmsg = malloc(strlen(d2t) + 64);
+            sprintf(pmsg, "{\"policy\":%s}", d2t);
+            check(client_send(fd, pmsg) == 0, "valid push sent");
+            r = client_recv_json(fd);
+            check(r && json_get_bool(r, "policy_applied", 0), "valid push applied");
+            char ck2[65];
+            policy_store_snapshot(&store, NULL, ck2, NULL);
+            check(strcmp(ck2, json_get_string(doc2, "checksum", "")) == 0,
+                  "store checksum updated");
+            json_free(r);
+            free(pmsg);
+            free(d2t);
+
+            /* message-level checksum for a doc without one (lenient path) */
+            json_value_t *doc3 = make_policy("0x01000006", 47, 8);
+            char sha[65];
+            check(dpi_policy_checksum(doc3, sha, sizeof(sha)) == 0,
+                  "fixture checksum");
+            json_value_t *doc4 = json_clone(doc3);
+            json_object_set(doc4, "checksum", json_string("")); /* strip it */
+            char *d4t = policy_text(doc4);
+            char *lmsg = malloc(strlen(d4t) + 256);
+            sprintf(lmsg, "{\"policy\":%s,\"checksum\":\"%s\"}", d4t, sha);
+            check(client_send(fd, lmsg) == 0, "lenient push sent");
+            r = client_recv_json(fd);
+            check(r && json_get_bool(r, "policy_applied", 0),
+                  "message-level checksum accepted");
+            json_free(r);
+            free(lmsg);
+            free(d4t);
+            json_free(doc3);
+            json_free(doc4);
+            json_free(doc2);
+
+            /* hello reflects the new policy (compare against the captured
+               checksum — doc3/doc4 are freed below) */
+            client_send(fd, "{\"hello\":1}");
+            r = client_recv_json(fd);
+            check(r && strcmp(json_get_string(r, "policy_checksum", ""), sha) == 0,
+                  "hello shows the pushed checksum");
+            json_free(r);
+
+            /* heartbeat tick */
+            control_heartbeat_tick(cs);
+            r = client_recv_json(fd);
+            check(r && json_object_get(r, "heartbeat") != NULL, "heartbeat received");
+            if (r) {
+                json_value_t *hb = json_object_get(r, "heartbeat");
+                check(hb && json_object_get(hb, "policy_checksum") != NULL &&
+                          json_object_get(hb, "generation") != NULL &&
+                          json_object_get(hb, "uptime_ms") != NULL,
+                      "heartbeat fields");
+                json_free(r);
+            }
+
+            /* quarantine broadcast */
+            size_t n = control_emit_quarantine(cs, "ipv4", "198.51.100.23",
+                                               1800, "0x01000005", 46);
+            check(n >= 1, "quarantine delivered");
+            r = client_recv_json(fd);
+            check(r && json_object_get(r, "quarantine") != NULL, "quarantine received");
+            if (r) {
+                json_value_t *q = json_object_get(r, "quarantine");
+                check(q && strcmp(json_get_string(q, "ip", ""), "198.51.100.23") == 0 &&
+                          strcmp(json_get_string(q, "family", ""), "ipv4") == 0 &&
+                          json_get_number(q, "timeout", 0) == 1800,
+                      "quarantine fields");
+                json_free(r);
+            }
+
+            /* second connection receives broadcasts too */
+            int fd2 = client_connect(sock_path);
+            check(fd2 >= 0, "second client connects");
+            /* connect() completes via the listen backlog before the server's
+               accept() runs — wait for the registry to catch up. */
+            for (int w = 0; w < 100 && control_connection_count(cs) < 2; w++)
+                usleep(10 * 1000);
+            check(control_connection_count(cs) == 2, "two connections registered");
+            control_heartbeat_tick(cs);
+            json_value_t *r2 = client_recv_json(fd2);
+            check(r2 && json_object_get(r2, "heartbeat") != NULL,
+                  "second client gets the heartbeat");
+            json_free(r2);
+            close(fd2);
+            /* give the server a moment to observe the close */
+            struct pollfd pp = { .fd = fd2, .events = POLLIN, .revents = 0 };
+            poll(&pp, 1, 100);
+            usleep(100 * 1000);
+
+            close(fd);
+        }
+
+        control_stop(cs);
+        check(access(sock_path, F_OK) != 0, "socket unlinked on stop");
+        json_free(doc);
+        policy_store_free(&store);
+    }
+
+    unlink(pol_path);
+    printf("%d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}

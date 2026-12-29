@@ -1,0 +1,455 @@
+/* SPDX-License-Identifier: MIT */
+#define _GNU_SOURCE
+#include "control.h"
+#include "nftmc_dpi_policy.h"
+
+#include <errno.h>
+#include <grp.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <syslog.h>
+#include <unistd.h>
+
+/* Policy documents can carry many rules; bound a single request line at 1 MiB. */
+#define CONTROL_MAX_LINE (1u << 20)
+#define CONTROL_READ_CHUNK 8192
+
+typedef struct conn {
+    int fd;
+    pthread_t tid;
+    struct conn *next;
+} conn_t;
+
+struct control_server {
+    int lfd;
+    char socket_path[512];
+    int proto_version;
+    const char *daemon_version;
+    policy_store_t *store;
+    watchdog_t *watchdog;
+    long heartbeat_interval_ms;
+
+    pthread_mutex_t lock;   /* guards conns */
+    atomic_int stopping;
+    conn_t *conns;
+
+    pthread_t accept_tid;
+    int accept_running;
+    pthread_t hb_tid;
+    int hb_running;
+    long long start_ms;
+};
+
+/* ---------- connection registry ---------- */
+
+static int conn_write(int fd, const char *s) {
+    size_t len = strlen(s), off = 0;
+    while (off < len) {
+        ssize_t n = send(fd, s + off, len - off, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+static int conn_write_json(int fd, const json_value_t *obj) {
+    char *s = json_stringify(obj, 0);
+    if (!s) return -1;
+    int rc = conn_write(fd, s);
+    if (rc == 0) rc = conn_write(fd, "\n");
+    free(s);
+    return rc;
+}
+
+static void conn_remove(control_server_t *cs, int fd) {
+    pthread_mutex_lock(&cs->lock);
+    conn_t **pp = &cs->conns;
+    while (*pp) {
+        if ((*pp)->fd == fd) {
+            conn_t *dead = *pp;
+            *pp = dead->next;
+            close(dead->fd);
+            free(dead);
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    pthread_mutex_unlock(&cs->lock);
+}
+
+/* ---------- request handling ---------- */
+
+static void reply_hello(control_server_t *cs, int fd) {
+    json_value_t *snap = NULL;
+    char ck[65] = "";
+    unsigned long long gen = 0;
+    policy_store_snapshot(cs->store, &snap, ck, &gen);
+
+    json_value_t *r = json_object();
+    json_object_set(r, "name", json_string(NFTMC_DPI_NAME));
+    json_object_set(r, "proto", json_number(cs->proto_version));
+    json_object_set(r, "version", json_string(cs->daemon_version ? cs->daemon_version : "0"));
+    json_object_set(r, "policy_checksum", json_string(ck));
+    json_object_set(r, "generation", json_number((double)gen));
+    json_object_set(r, "pid", json_number((double)getpid()));
+    conn_write_json(fd, r);
+    json_free(r);
+    json_free(snap);
+}
+
+static void reply_error(int fd, const char *msg) {
+    json_value_t *r = json_object();
+    json_object_set(r, "error", json_string(msg));
+    conn_write_json(fd, r);
+    json_free(r);
+}
+
+static void handle_policy(control_server_t *cs, int fd, json_value_t *req,
+                          json_value_t *policy) {
+    /* Tolerate a message-level checksum for a document that lacks one
+       (missing or empty checksum field). */
+    json_value_t *doc = policy;
+    json_value_t *owned = NULL;
+    const char *msg_ck = json_get_string(req, "checksum", NULL);
+    const char *doc_ck = json_get_string(policy, "checksum", NULL);
+    if (msg_ck && *msg_ck && (!doc_ck || !*doc_ck)) {
+        owned = json_clone(policy);
+        json_object_set(owned, "checksum", json_string(msg_ck));
+        doc = owned;
+    }
+
+    char err[256];
+    if (policy_store_apply_doc(cs->store, doc, err, sizeof(err)) != 0) {
+        json_value_t *r = json_object();
+        json_object_set(r, "policy_rejected", json_string(err[0] ? err : "invalid policy"));
+        conn_write_json(fd, r);
+        json_free(r);
+        syslog(LOG_WARNING, "nftmc-dpi: policy rejected: %s",
+               err[0] ? err : "invalid policy");
+    } else {
+        char ck[65] = "";
+        unsigned long long gen = 0;
+        policy_store_snapshot(cs->store, NULL, ck, &gen);
+        json_value_t *r = json_object();
+        json_object_set(r, "policy_applied", json_bool(1));
+        json_object_set(r, "checksum", json_string(ck));
+        json_object_set(r, "generation", json_number((double)gen));
+        conn_write_json(fd, r);
+        json_free(r);
+        syslog(LOG_INFO, "nftmc-dpi: policy applied (generation %llu, checksum %.16s)",
+               gen, ck);
+    }
+    json_free(owned);
+}
+
+static void handle_line(control_server_t *cs, int fd, const char *line, size_t len) {
+    if (cs->watchdog) watchdog_beep(cs->watchdog);
+
+    char *perr = NULL;
+    json_value_t *req = json_parse(line, len, &perr);
+    free(perr);
+    if (!req || req->type != JSON_OBJECT) {
+        json_free(req);
+        reply_error(fd, "malformed request");
+        return;
+    }
+
+    json_value_t *v;
+    if ((v = json_object_get(req, "hello")) != NULL && v->type == JSON_NUMBER) {
+        reply_hello(cs, fd);
+    } else if ((v = json_object_get(req, "ping")) != NULL && v->type == JSON_NUMBER) {
+        json_value_t *r = json_object();
+        json_object_set(r, "pong", json_number(1));
+        conn_write_json(fd, r);
+        json_free(r);
+    } else if ((v = json_object_get(req, "policy")) != NULL &&
+               v->type == JSON_OBJECT) {
+        handle_policy(cs, fd, req, v);
+    } else {
+        reply_error(fd, "unknown request");
+    }
+    json_free(req);
+}
+
+/* ---------- connection thread ---------- */
+
+typedef struct {
+    control_server_t *cs;
+    int fd;
+} conn_arg_t;
+
+static void *conn_thread(void *arg) {
+    conn_arg_t *ca = (conn_arg_t *)arg;
+    control_server_t *cs = ca->cs;
+    int fd = ca->fd;
+    free(ca);
+
+    char buf[CONTROL_READ_CHUNK];
+    char *line = malloc(CONTROL_MAX_LINE);
+    size_t line_len = 0;
+    if (!line) {
+        conn_remove(cs, fd);
+        return NULL;
+    }
+    for (;;) {
+        ssize_t n = recv(fd, buf, sizeof(buf), 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break; /* EOF/error: peer gone */
+        for (ssize_t i = 0; i < n; i++) {
+            if (buf[i] == '\n') {
+                /* json_parse requires the input NUL-terminated within len+1
+                   bytes; the accumulation buffer is reused across lines. */
+                line[line_len] = '\0';
+                handle_line(cs, fd, line, line_len);
+                line_len = 0;
+            } else {
+                if (line_len + 1 >= CONTROL_MAX_LINE) {
+                    reply_error(fd, "request line too long");
+                    line_len = 0;
+                    goto done;
+                }
+                line[line_len++] = buf[i];
+            }
+        }
+    }
+    line_len = 0;
+done:
+    free(line);
+    conn_remove(cs, fd);
+    return NULL;
+}
+
+/* ---------- accept loop ---------- */
+
+static void *accept_thread(void *arg) {
+    control_server_t *cs = (control_server_t *)arg;
+    while (!atomic_load_explicit(&cs->stopping, memory_order_relaxed)) {
+        struct pollfd pfd = { .fd = cs->lfd, .events = POLLIN, .revents = 0 };
+        int pr = poll(&pfd, 1, 200);
+        if (pr <= 0) continue;
+        int cfd = accept(cs->lfd, NULL, NULL);
+        if (cfd < 0) {
+            if (errno == EINTR || errno == EAGAIN) continue;
+            break; /* listener closed (stopping) */
+        }
+        conn_t *c = calloc(1, sizeof(*c));
+        if (!c) { close(cfd); continue; }
+        c->fd = cfd;
+        conn_arg_t *ca = calloc(1, sizeof(*ca));
+        if (!ca) { close(cfd); free(c); continue; }
+        ca->cs = cs;
+        ca->fd = cfd;
+        pthread_mutex_lock(&cs->lock);
+        c->next = cs->conns;
+        cs->conns = c;
+        pthread_mutex_unlock(&cs->lock);
+        if (pthread_create(&c->tid, NULL, conn_thread, ca) != 0) {
+            conn_remove(cs, cfd);
+            free(ca);
+            continue;
+        }
+    }
+    return NULL;
+}
+
+/* ---------- heartbeat emitter ---------- */
+
+static void *hb_thread(void *arg) {
+    control_server_t *cs = (control_server_t *)arg;
+    long interval = cs->heartbeat_interval_ms;
+    while (!atomic_load_explicit(&cs->stopping, memory_order_relaxed)) {
+        struct timespec ts = { interval / 1000, (interval % 1000) * 1000000L };
+        nanosleep(&ts, NULL);
+        if (atomic_load_explicit(&cs->stopping, memory_order_relaxed)) break;
+        control_heartbeat_tick(cs);
+    }
+    return NULL;
+}
+
+void control_heartbeat_tick(control_server_t *cs) {
+    if (!cs) return;
+    char ck[65] = "";
+    unsigned long long gen = 0;
+    policy_store_snapshot(cs->store, NULL, ck, &gen);
+
+    json_value_t *hb = json_object();
+    json_object_set(hb, "uptime_ms",
+                    json_number((double)(watchdog_monotonic_ms() - cs->start_ms)));
+    json_object_set(hb, "policy_checksum", json_string(ck));
+    json_object_set(hb, "generation", json_number((double)gen));
+    json_value_t *msg = json_object();
+    json_object_set(msg, "heartbeat", hb);
+    control_broadcast(cs, msg);
+    json_free(msg);
+}
+
+/* ---------- broadcast ---------- */
+
+size_t control_broadcast(control_server_t *cs, const json_value_t *msg) {
+    if (!cs || !msg) return 0;
+    char *s = json_stringify(msg, 0);
+    if (!s) return 0;
+    size_t ok = 0;
+
+    pthread_mutex_lock(&cs->lock);
+    conn_t **pp = &cs->conns;
+    while (*pp) {
+        conn_t *c = *pp;
+        int rc = conn_write(c->fd, s);
+        if (rc == 0) rc = conn_write(c->fd, "\n");
+        if (rc == 0) {
+            ok++;
+            pp = &c->next;
+        } else {
+            /* Peer gone: drop the connection from the registry. */
+            *pp = c->next;
+            close(c->fd);
+            free(c);
+        }
+    }
+    pthread_mutex_unlock(&cs->lock);
+    free(s);
+    return ok;
+}
+
+size_t control_emit_quarantine(control_server_t *cs, const char *family,
+                               const char *ip, long timeout_secs,
+                               const char *mark, long long rule_id) {
+    if (!cs) return 0;
+    json_value_t *ev = json_object();
+    json_object_set(ev, "family", json_string(family ? family : "ipv4"));
+    json_object_set(ev, "ip", json_string(ip ? ip : ""));
+    json_object_set(ev, "timeout", json_number((double)timeout_secs));
+    json_object_set(ev, "mark", json_string(mark ? mark : ""));
+    json_object_set(ev, "rule_id", json_number((double)rule_id));
+    json_value_t *msg = json_object();
+    json_object_set(msg, "quarantine", ev);
+    size_t n = control_broadcast(cs, msg);
+    json_free(msg);
+    return n;
+}
+
+size_t control_connection_count(control_server_t *cs) {
+    if (!cs) return 0;
+    pthread_mutex_lock(&cs->lock);
+    size_t n = 0;
+    for (conn_t *c = cs->conns; c; c = c->next) n++;
+    pthread_mutex_unlock(&cs->lock);
+    return n;
+}
+
+/* ---------- lifecycle ---------- */
+
+control_server_t *control_start(const control_config_t *cfg, char *err, size_t errcap) {
+    if (err && errcap) err[0] = '\0';
+    if (!cfg || !cfg->socket_path || !*cfg->socket_path || !cfg->store) {
+        if (err && errcap) snprintf(err, errcap, "invalid control config");
+        return NULL;
+    }
+    control_server_t *cs = calloc(1, sizeof(*cs));
+    if (!cs) {
+        if (err && errcap) snprintf(err, errcap, "out of memory");
+        return NULL;
+    }
+    snprintf(cs->socket_path, sizeof(cs->socket_path), "%s", cfg->socket_path);
+    cs->proto_version = cfg->proto_version > 0 ? cfg->proto_version : 1;
+    cs->daemon_version = cfg->daemon_version;
+    cs->store = cfg->store;
+    cs->watchdog = cfg->watchdog;
+    cs->heartbeat_interval_ms = cfg->heartbeat_interval_ms;
+    cs->start_ms = watchdog_monotonic_ms();
+    pthread_mutex_init(&cs->lock, NULL);
+
+    /* Best-effort parent directory (systemd RuntimeDirectory covers services). */
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s", cs->socket_path);
+    char *slash = strrchr(dir, '/');
+    if (slash && slash != dir) {
+        *slash = '\0';
+        mkdir(dir, 0755); /* EEXIST fine */
+    }
+
+    cs->lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (cs->lfd < 0) {
+        if (err && errcap) snprintf(err, errcap, "socket(): %s", strerror(errno));
+        free(cs);
+        return NULL;
+    }
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    size_t splen = strlen(cs->socket_path);
+    if (splen >= sizeof(addr.sun_path)) {
+        if (err && errcap) snprintf(err, errcap, "socket path too long");
+        close(cs->lfd);
+        free(cs);
+        return NULL;
+    }
+    memcpy(addr.sun_path, cs->socket_path, splen + 1);
+    unlink(cs->socket_path);
+    if (bind(cs->lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
+        listen(cs->lfd, 16) != 0) {
+        if (err && errcap)
+            snprintf(err, errcap, "bind/listen %s: %s", cs->socket_path, strerror(errno));
+        close(cs->lfd);
+        free(cs);
+        return NULL;
+    }
+    /* 0660 + group nftmc: the co-located API (user nftmc) connects; best
+       effort when the group/user layout differs (dev machines). */
+    chmod(cs->socket_path, 0660);
+    struct group *g = getgrnam("nftmc");
+    if (g) fchown(cs->lfd, -1, g->gr_gid);
+
+    if (pthread_create(&cs->accept_tid, NULL, accept_thread, cs) != 0) {
+        if (err && errcap) snprintf(err, errcap, "accept thread: %s", strerror(errno));
+        close(cs->lfd);
+        unlink(cs->socket_path);
+        free(cs);
+        return NULL;
+    }
+    cs->accept_running = 1;
+    if (cs->heartbeat_interval_ms > 0 &&
+        pthread_create(&cs->hb_tid, NULL, hb_thread, cs) == 0) {
+        cs->hb_running = 1;
+    }
+    return cs;
+}
+
+void control_stop(control_server_t *cs) {
+    if (!cs) return;
+    atomic_store_explicit(&cs->stopping, 1, memory_order_relaxed);
+
+    shutdown(cs->lfd, SHUT_RDWR);
+    close(cs->lfd);
+    if (cs->accept_running) pthread_join(cs->accept_tid, NULL);
+
+    /* Close every connection; the conn threads then observe EOF and exit. */
+    pthread_mutex_lock(&cs->lock);
+    conn_t *c = cs->conns;
+    cs->conns = NULL;
+    pthread_mutex_unlock(&cs->lock);
+    while (c) {
+        conn_t *next = c->next;
+        shutdown(c->fd, SHUT_RDWR);
+        close(c->fd);
+        pthread_join(c->tid, NULL);
+        free(c);
+        c = next;
+    }
+    if (cs->hb_running) pthread_join(cs->hb_tid, NULL);
+
+    pthread_mutex_destroy(&cs->lock);
+    unlink(cs->socket_path);
+    free(cs);
+}
