@@ -693,9 +693,15 @@ int dpi_render_rule_split(json_value_t *rule, unsigned long long steer_mark,
         const char *mode = json_get_string(st, "mode", NULL);
         int is_queue = strcmp(mode, "queue") == 0;
         if (is_queue) {
+            /* The steering id rides in BOTH marks: `ct mark` per the roadmap
+               (conntrack-visible for M3+ consumers) and `meta mark` — the
+               channel the nftmc-dpi daemon can actually read off a queued
+               packet (libnetfilter_queue exposes NFQA_MARK, not the ct mark;
+               see docs/FIREWALL-MARKS.md). */
             long long qn = (long long)json_get_number(st, "queue_num", 0);
-            snprintf(frag, sizeof(frag), "ct mark set 0x%08X queue num %lld bypass",
-                     (unsigned)steer_mark, qn);
+            snprintf(frag, sizeof(frag),
+                     "ct mark set 0x%08X meta mark set 0x%08X queue num %lld bypass",
+                     (unsigned)steer_mark, (unsigned)steer_mark, qn);
         } else {
             long long port = (long long)json_get_number(st, "port", 0);
             int b4 = json_get_bool(st, "bypass4", 0);

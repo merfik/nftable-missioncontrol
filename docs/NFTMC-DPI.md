@@ -36,13 +36,19 @@ nftmc-api (apply)                        nftmc-dpi
   swaps atomically; a rejected push leaves the previous policy installed. At
   startup it loads the artifact file (written by the API on the last apply);
   a missing/invalid artifact starts an empty policy (fail-open).
-- **NFQUEUE worker** (libnetfilter_queue + libmnl, behind the `ENABLE_DPI`
-  build detection) consumes the queued flows the kernel steering rules mark,
-  runs the dissectors (TLS ClientHello SNI/ALPN/JA4, HTTP/1.1, DNS —
-  plaintext/metadata only; decryption is Milestone 3) and enforces verdicts.
-  Quarantine verdicts are pushed to the API over the control connection; the
-  API inserts timed elements into the system-owned `@dpi_quarantine4/6` sets
-  (schema v16) with their own audit trail.
+- **NFQUEUE worker** (libnetfilter_queue, behind the `ENABLE_DPI` build
+  detection) binds the queue numbers the current policy steers into, maps
+  each queued packet to its policy entry by **meta mark** (the steering id —
+  libnetfilter_queue exposes `NFQA_MARK`, not the ct mark), runs the
+  dissectors (TLS ClientHello SNI/ALPN/JA4, HTTP/1.1, DNS — plaintext/
+  metadata only; decryption is Milestone 3) and issues kernel verdicts
+  (`NF_ACCEPT` / `NF_DROP`). Every l7_match statement of an entry must match
+  (AND); undissected protocols fail open. Quarantine verdicts are pushed to
+  the API over the control connection; the API inserts timed elements into
+  the system-owned `@dpi_quarantine4/6` sets (schema v16) with their own
+  audit trail. `queue_overflow`/`queue_fail_open` config controls what a full
+  queue does (see below). TPROXY-steered flows are not queued — they reach
+  the Milestone 3 reverse proxy directly.
 - **Self-watchdog (fail-open hardening).** `queue … bypass` only fails open
   when *nothing* is bound to the queue — a hung-but-bound daemon still stalls
   traffic. The daemon beeps a monotonic epoch from its main loop, control
@@ -75,17 +81,23 @@ traffic with steering rules nothing can execute.
 | `heartbeat_interval_ms` | `5000` | heartbeat cadence on open connections |
 | `watchdog_timeout_ms` | `10000` | self-watchdog stale threshold |
 | `proto_version` | `1` | protocol version reported in hello |
+| `queue_maxlen` | `5000` | kernel queue length limit (packets per queue) |
+| `queue_fail_open` | `1` | 1: a full queue accepts (fail-open); 0: drops (roadmap drop policy) |
+| `quarantine_timeout` | `3600` | quarantine element timeout (seconds) |
 
 ## Build
 
-The daemon skeleton (control socket, policy store, watchdog) has no external
-dependencies and builds by default. The NFQUEUE worker joins behind the
-`-DENABLE_DPI=ON` library detection (libnetfilter-queue + libmnl); minimal
-builds keep working without them.
+The daemon skeleton (control socket, policy store, watchdog) and the
+dissectors/verdict matcher have no external dependencies and build by
+default. The NFQUEUE worker joins behind the `-DENABLE_DPI=ON` library
+detection (libnetfilter-queue); minimal builds keep working without it.
 
 ## Status
 
-Milestone 2 skeleton: control protocol, policy store (schema + checksum
-validated atomic swaps), heartbeat, quarantine event channel, self-watchdog,
-service integration and the `dpi_daemon` test suite. The NFQUEUE worker and
-dissectors land in the next Milestone 2 step.
+Milestone 2: control protocol, policy store (schema + checksum validated
+atomic swaps), heartbeat, quarantine event channel, self-watchdog, service
+integration, dissectors (TLS ClientHello + JA4, HTTP/1.1, DNS), the verdict
+matcher and the NFQUEUE worker (`ENABLE_DPI` builds). Unit suites:
+`dpi_daemon`, `dpi_dissect`, `dpi_verdict`. End-to-end kernel enforcement
+(queued traffic, fail-open stop-and-hang, quarantine loop) and the recorded
+throughput target land with the Milestone 2 lab step.

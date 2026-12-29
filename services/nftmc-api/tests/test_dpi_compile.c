@@ -93,7 +93,8 @@ static void expect_nft_syntax(void) {
         "table inet nftmc_dpitest {\n"
         "\tchain dpi_pre {\n"
         "\t\ttype filter hook prerouting priority 0; policy accept;\n"
-        "\t\ttcp dport 443 ct mark set 0x01000000 queue num 2 bypass\n"
+        "\t\ttcp dport 443 ct mark set 0x01000000 meta mark set 0x01000000"
+        " queue num 2 bypass\n"
         "\t\ttcp dport 443 ct mark set 0x01000001 tproxy to :8444"
         " meta mark set 0x1\n"
         "\t\t# dpi policy-only rule id=99\n"
@@ -134,7 +135,8 @@ int main(void) {
         "{\"statements\":[{\"type\":\"match\",\"left\":\"tcp dport\",\"right\":443},"
         "{\"type\":\"dpi\",\"mode\":\"queue\",\"queue_num\":2}]}",
         NFTMC_DPI_MARK_MIN, "inet",
-        "tcp dport 443 ct mark set 0x01000000 queue num 2 bypass");
+        "tcp dport 443 ct mark set 0x01000000 meta mark set 0x01000000"
+        " queue num 2 bypass");
 
     /* ---------- tproxy: guard kernelised in a matching ip/ip6 table ---------- */
     expect_kernel_text(
@@ -223,7 +225,8 @@ int main(void) {
                                        sizeof(err));
         checks++;
         if (rc != AST_OK ||
-            strcmp(out, "ct mark set 0x01000000 queue num 1 bypass") != 0) {
+            strcmp(out, "ct mark set 0x01000000 meta mark set 0x01000000"
+                   " queue num 1 bypass") != 0) {
             printf("FAIL: queue + userspace stmt: rc=%d out=%s err=%s\n",
                    rc, out, err);
             failures++;
