@@ -187,10 +187,59 @@ int main(void) {
         policy_store_init(&store, "/tmp/nftmc-test-dpi-absent.json");
         char err[256];
         check(policy_store_load(&store, err, sizeof(err)) != 0, "missing artifact -> -1");
+        check(strstr(err, "no artifact at") != NULL, "missing artifact error mentions no artifact");
         char ck[65] = "x";
         policy_store_snapshot(&store, NULL, ck, NULL);
         check(ck[0] == '\0', "empty policy has empty checksum");
         policy_store_free(&store);
+    }
+
+    /* ---------- unreadable artifact surfaces reason (not "no artifact") ---------- */
+    {
+        policy_store_t store;
+        char dpath[] = "/tmp/nftmc-test-dpi-dir-XXXXXX";
+        char *d = mkdtemp(dpath);
+        check(d != NULL, "mkdtemp for unreadable artifact test");
+        policy_store_init(&store, d);
+        char err[256];
+        int rc = policy_store_load(&store, err, sizeof(err));
+        check(rc != 0, "directory as artifact fails load");
+        check(strstr(err, "cannot read artifact at") != NULL,
+              "read failure error explains reason, not 'no artifact'");
+        policy_store_free(&store);
+        if (d) rmdir(d);
+
+        /* Oversized regular file rejected before allocation. */
+        char bpath[] = "/tmp/nftmc-test-dpi-big-XXXXXX";
+        int bfd = mkstemp(bpath);
+        check(bfd >= 0, "mkstemp for oversized artifact test");
+        if (bfd >= 0) {
+            int trc = ftruncate(bfd, (off_t)17 * 1024 * 1024);
+            check(trc == 0, "ftruncate sparse oversized artifact");
+            close(bfd);
+            policy_store_init(&store, bpath);
+            rc = policy_store_load(&store, err, sizeof(err));
+            check(rc != 0 && strstr(err, "File too large") != NULL,
+                  "oversized artifact rejected with EFBIG");
+            policy_store_free(&store);
+            unlink(bpath);
+        }
+
+        if (geteuid() != 0) {
+            char fpath[] = "/tmp/nftmc-test-dpi-0600-XXXXXX";
+            int fd = mkstemp(fpath);
+            check(fd >= 0, "mkstemp for EACCES artifact test");
+            if (fd >= 0) {
+                close(fd);
+                chmod(fpath, 0000);
+                policy_store_init(&store, fpath);
+                rc = policy_store_load(&store, err, sizeof(err));
+                check(rc != 0 && strstr(err, "Permission denied") != NULL,
+                      "EACCES artifact reports Permission denied");
+                policy_store_free(&store);
+                unlink(fpath);
+            }
+        }
     }
 
     /* ---------- watchdog decision ---------- */

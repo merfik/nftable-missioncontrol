@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `nftmc-dpi` now reloads the last applied policy artifact on restart instead
+  of silently starting with an empty policy (found during M2-5 lab bring-up on
+  `fw-a`). `nftmc-api` runs with `Group=www-data` (`SupplementaryGroups=nftmc`),
+  so `dpi_policy.json` created with plain `open(..., 0640)` inherited group
+  `www-data` and `nftmc-dpi` (member of group `nftmc`, not `www-data`) got
+  `EACCES` reading `/var/lib/nftmc/dpi/dpi_policy.json` after a restart.
+  `dpi_write_policy_artifact` now writes via temp file + `fsync` + atomic
+  `rename`, explicitly `fchown`s group `nftmc` and `fchmod`s `0640` (and
+  `chown`s `/var/lib/nftmc/dpi` group `nftmc` when needed). Also
+  `policy_store_load` now reports the real reason (`cannot read artifact ...:
+  Permission denied` / `Is a directory`) instead of `no artifact` for every
+  read failure, and checks `ferror()` after `fread()`. Artifact reads now use
+  `fstat()` (regular files only, capped at 16 MiB) instead of `fseek`/`ftell`,
+  which could return `LONG_MAX` on directories under some filesystems.
+
 - `nftmc-dpi` control socket group ownership now actually applies to the
   on-disk socket (`chown(cs->socket_path, -1, gid)` instead of `fchown(lfd)`).
   `fchown()` on an `AF_UNIX` socket descriptor only changes the anonymous
