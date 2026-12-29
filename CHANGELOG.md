@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `nftmc-dpi` TLS ClientHello dissector now reads the 5-octet TLS record
+  header correctly: `length` is bytes 3–4 (`legacy_record_version` is bytes
+  1–2), not bytes 1–2. Previously `reclen` was read from `0x0301` as 769, so
+  every real-world ClientHello with a handshake body larger than 765 bytes
+  (typical TLS 1.3 ClientHello with key_share) failed dissection and was
+  failed open without matching `l7_match` rules. The unit-test ClientHello
+  builder shared the transposed header layout and now writes RFC 8446 record
+  headers, with regression tests for >769-byte TLS 1.3 ClientHellos and
+  mismatched record lengths.
+- `nftmc-dpi` NFQUEUE verdict return check now treats `< 0` (not `!= 0`) as
+  failure: libnetfilter_queue's `nfq_set_verdict` returns the byte count from
+  `nfnl_sendiov`/`sendmsg` on success, which caused `verdict failed: Success`
+  to be logged for every single inspected packet.
+
 - Timed named-set elements no longer resurrect after expiring in the kernel
   or reset to full timeout on a full firewall apply. `load_table_sets`
   (`nft.c`) now filters out expired `nft_set_elements` rows and renders each

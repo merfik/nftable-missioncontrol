@@ -315,7 +315,10 @@ static int nfq_cb(struct nfq_q_handle *qh, struct nfgenmsg *nfmsg,
                    v.sni, v.alpn, v.ja4);
     }
 
-    if (nfq_set_verdict(qh, id, (uint32_t)verdict, 0, NULL) != 0)
+    /* libnetfilter_queue verdict helpers use nfnl_sendiov (fire-and-forget
+       nfnl_sendmsg): success returns bytes written (> 0), failure -1.
+       Checking != 0 logged "verdict failed: Success" on every packet. */
+    if (nfq_set_verdict(qh, id, (uint32_t)verdict, 0, NULL) < 0)
         syslog(LOG_WARNING, "nftmc-dpi: verdict failed: %s", strerror(errno));
     return 0;
 }

@@ -147,9 +147,11 @@ int dissect_tls_clienthello(const uint8_t *data, size_t len, tls_info_t *out) {
     if (!data || !out) return -1;
     memset(out, 0, sizeof(*out));
 
-    /* TLS record: handshake (0x16), version, length. */
+    /* TLS record header (5 octets): content_type(0), legacy_version(1..2),
+       length(3..4). Reading length from bytes 1..2 mistook legacy_version
+       (0x0301 => 769) for the record length and rejected real ClientHellos. */
     if (len < 5 || data[0] != 0x16) return -1;
-    size_t reclen = ((size_t)data[1] << 8) | data[2];
+    size_t reclen = ((size_t)data[3] << 8) | data[4];
     if (len < 5 + reclen) return -1; /* truncated or fragmented: not dissectable */
     const uint8_t *hs = data + 5;
     if (reclen < 4 || hs[0] != 0x01) return -1; /* ClientHello */
