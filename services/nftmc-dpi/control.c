@@ -98,17 +98,20 @@ static void reap_conns(control_server_t *cs) {
 }
 
 void control_set_socket_owner(const char *path, const char *group_name) {
-    if (!path || !group_name) return;
-    struct group *g = getgrnam(group_name);
-    if (!g) return;
-    /* Must chown the filesystem path created by bind(2), NOT fchown(lfd):
-       fchown on an AF_UNIX socket descriptor only touches the anonymous
-       sockfs inode, leaving the on-disk socket owned by the daemon's primary
-       group (nftmc-dpi), which makes the API's connect() fail with EACCES.
-       chown before chmod so chmod's 0660 mode is authoritative. */
-    if (chown(path, -1, g->gr_gid) != 0) {
-        syslog(LOG_WARNING, "nftmc-dpi: chown %s group %s failed: %s",
-               path, group_name, strerror(errno));
+    if (!path) return;
+    /* chmod is unconditional: without it a non-root umask (e.g. 0002) would
+       leave the socket 0775 when group "nftmc" is absent. chown before chmod
+       so 0660 is authoritative (chown clears setgid bits). Must chown the
+       filesystem path created by bind(2), NOT fchown(lfd): fchown on an
+       AF_UNIX socket descriptor only touches the anonymous sockfs inode,
+       leaving the on-disk socket owned by the daemon's primary group
+       (nftmc-dpi), which makes the API's connect() fail with EACCES. */
+    if (group_name) {
+        struct group *g = getgrnam(group_name);
+        if (g && chown(path, -1, g->gr_gid) != 0) {
+            syslog(LOG_WARNING, "nftmc-dpi: chown %s group %s failed: %s",
+                   path, group_name, strerror(errno));
+        }
     }
     if (chmod(path, 0660) != 0) {
         syslog(LOG_WARNING, "nftmc-dpi: chmod %s 0660 failed: %s",

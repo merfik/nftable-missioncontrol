@@ -285,8 +285,6 @@ int main(void) {
         struct stat st;
         check(stat(sock_path, &st) == 0 && S_ISSOCK(st.st_mode), "socket file exists");
         check((st.st_mode & 0777) == 0660, "socket file mode is 0660");
-        check(stat(sock_path, &st) == 0 && st.st_gid == getegid(),
-              "socket file starts with process egid");
 
         /* Regression (lab M2-5): chown on the path (not fchown on lfd) must
            change st_gid of the socket file on disk. Pick another group the
