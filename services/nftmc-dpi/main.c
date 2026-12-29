@@ -1,0 +1,109 @@
+/* SPDX-License-Identifier: MIT */
+#define _GNU_SOURCE
+/*
+ * nftmc-dpi — standalone DPI inspection daemon (ROADMAP-2.0 Milestone 2).
+ *
+ * Co-located with nftmc-api on enforcement points. The control plane pushes
+ * the dpi_policy.json artifact over the local control socket on apply; the
+ * daemon validates (schema + checksum) and swaps it atomically. A self
+ * watchdog exits the process when the main loop goes stale so systemd brings
+ * a fresh daemon up and the NFQUEUE `bypass` flag fails traffic open again.
+ *
+ * The NFQUEUE worker (libnetfilter_queue) joins in the next Milestone 2 step
+ * behind the ENABLE_DPI library detection; this skeleton owns the control
+ * plane, policy and liveness machinery.
+ */
+#include "control.h"
+#include "policy_store.h"
+#include "watchdog.h"
+#include "nftmc_config.h"
+
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <syslog.h>
+#include <unistd.h>
+
+#ifndef NFTMC_DPI_VERSION
+#define NFTMC_DPI_VERSION "0"
+#endif
+
+#define DEFAULT_CONFIG "/etc/nftmc-dpi/dpi.conf"
+
+int main(int argc, char **argv) {
+    openlog(NFTMC_DPI_NAME, LOG_PID, LOG_DAEMON);
+
+    const char *cfg_path = (argc > 1 && argv[1] && *argv[1]) ? argv[1] : DEFAULT_CONFIG;
+    config_t *cfg = config_load(cfg_path); /* NULL => defaults */
+
+    const char *socket_path = config_get_string(cfg, "control_socket",
+                                                "/run/nftmc-dpi/control.sock");
+    const char *policy_file = config_get_string(cfg, "policy_file",
+                                                "/var/lib/nftmc/dpi/dpi_policy.json");
+    int heartbeat_ms = config_get_int(cfg, "heartbeat_interval_ms", 5000);
+    int watchdog_ms = config_get_int(cfg, "watchdog_timeout_ms", 10000);
+    int proto = config_get_int(cfg, "proto_version", 1);
+
+    policy_store_t store;
+    policy_store_init(&store, policy_file);
+    char err[256] = "";
+    if (policy_store_load(&store, err, sizeof(err)) != 0) {
+        syslog(LOG_WARNING,
+               "nftmc-dpi: starting with empty policy (%s); the control plane "
+               "pushes the artifact on apply", err);
+    } else {
+        char ck[65];
+        unsigned long long gen = 0;
+        policy_store_snapshot(&store, NULL, ck, &gen);
+        syslog(LOG_INFO, "nftmc-dpi: loaded policy artifact %s (generation %llu)",
+               policy_file, gen);
+        (void)ck;
+    }
+
+    watchdog_t wd;
+    watchdog_init(&wd, watchdog_ms);
+    pthread_t wd_tid;
+    if (pthread_create(&wd_tid, NULL, watchdog_thread, &wd) != 0) {
+        syslog(LOG_ERR, "nftmc-dpi: cannot start watchdog thread");
+        policy_store_free(&store);
+        closelog();
+        return 1;
+    }
+
+    control_config_t cc = {
+        .socket_path = socket_path,
+        .proto_version = proto,
+        .daemon_version = NFTMC_DPI_VERSION,
+        .heartbeat_interval_ms = heartbeat_ms,
+        .store = &store,
+        .watchdog = &wd,
+    };
+    control_server_t *cs = control_start(&cc, err, sizeof(err));
+    if (!cs) {
+        syslog(LOG_ERR, "nftmc-dpi: control socket failed: %s", err);
+        policy_store_free(&store);
+        closelog();
+        return 1;
+    }
+
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGTERM);
+    sigaddset(&set, SIGINT);
+    pthread_sigmask(SIG_BLOCK, &set, NULL);
+
+    syslog(LOG_INFO,
+           "nftmc-dpi %s listening on %s (proto %d, heartbeat %d ms, watchdog %d ms)",
+           NFTMC_DPI_VERSION, socket_path, proto, heartbeat_ms, watchdog_ms);
+
+    int sig = 0;
+    sigwait(&set, &sig);
+    syslog(LOG_INFO, "nftmc-dpi: signal %d, shutting down", sig);
+
+    control_stop(cs);
+    policy_store_free(&store);
+    closelog();
+    return 0;
+}

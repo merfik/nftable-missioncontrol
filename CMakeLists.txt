@@ -34,6 +34,7 @@ enable_testing()
 
 add_subdirectory(shared/c)
 add_subdirectory(services/nftmc-api)
+add_subdirectory(services/nftmc-dpi)
 if(WITH_EE)
     add_subdirectory(ee)
 endif()
