@@ -138,6 +138,7 @@ int main(int argc, char **argv) {
 #endif
     control_stop(cs);
     policy_store_free(&store);
+    config_free(cfg);
     closelog();
     return 0;
 }

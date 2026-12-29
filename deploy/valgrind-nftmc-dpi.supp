@@ -1,0 +1,5 @@
+{
+   nftmc-dpi-pthread-tls
+   Memcheck:Leak
+   fun:main
+}
