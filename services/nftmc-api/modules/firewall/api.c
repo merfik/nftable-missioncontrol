@@ -10,6 +10,7 @@
 #include "nftmc_json.h"
 #include <ctype.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -615,18 +616,48 @@ static int apply_script_text(const char *script, const char **err_out) {
 }
 
 /* Persist the DPI policy artifact for the nftmc-dpi daemon (Milestone 2).
- * The API runs as the nftmc user, which owns /var/lib/nftmc. */
+ * The API runs as user nftmc with primary group www-data and supplementary
+ * group nftmc; nftmc-dpi reads the artifact via group nftmc (0640, dir 0750).
+ * Write atomically (tmp + rename) so a concurrent reader never sees a partial
+ * JSON document, and explicitly set group nftmc — otherwise files inherit the
+ * API's primary group www-data and nftmc-dpi gets EACCES on restart. */
+static int dpi_write_all_fd(int fd, const char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
 static int dpi_write_policy_artifact(const char *json_text) {
+    if (!json_text) return -1;
     const char *dir = "/var/lib/nftmc/dpi";
+    struct group *g = getgrnam("nftmc");
     if (mkdir(dir, 0750) != 0 && errno != EEXIST) return -1;
-    char path[512];
+    if (g) (void)chown(dir, -1, g->gr_gid); /* best effort: nftmc-dpi needs group r+x */
+    char path[512], tmp[560];
     snprintf(path, sizeof(path), "%s/dpi_policy.json", dir);
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0640);
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid());
+    (void)unlink(tmp);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (fd < 0) return -1;
-    size_t len = strlen(json_text);
-    ssize_t w = write(fd, json_text, len);
-    close(fd);
-    return (w >= 0 && (size_t)w == len) ? 0 : -1;
+    int rc = dpi_write_all_fd(fd, json_text, strlen(json_text));
+    if (rc == 0 && g && fchown(fd, -1, g->gr_gid) != 0) rc = -1;
+    if (rc == 0 && fchmod(fd, 0640) != 0) rc = -1;
+    if (rc == 0 && fsync(fd) != 0) rc = -1;
+    if (close(fd) != 0) rc = -1;
+    if (rc == 0 && rename(tmp, path) != 0) rc = -1;
+    if (rc != 0) {
+        (void)unlink(tmp);
+        return -1;
+    }
+    return 0;
 }
 
 static int handle_apply(http_request_t *req, http_response_t *res, void *ud) {

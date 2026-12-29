@@ -3,6 +3,7 @@
 #include "policy_store.h"
 #include "nftmc_dpi_policy.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,13 +56,21 @@ static int install_locked(policy_store_t *ps, json_value_t *doc) {
 static int read_whole_file(const char *path, char **text_out, size_t *len_out) {
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        int e = errno ? errno : EIO; fclose(f); errno = e; return -1;
+    }
     long sz = ftell(f);
-    if (sz < 0) { fclose(f); return -1; }
+    if (sz < 0) {
+        int e = errno ? errno : EIO; fclose(f); errno = e; return -1;
+    }
     rewind(f);
     char *buf = malloc((size_t)sz + 1);
-    if (!buf) { fclose(f); return -1; }
+    if (!buf) { fclose(f); errno = ENOMEM; return -1; }
     size_t n = fread(buf, 1, (size_t)sz, f);
+    if (ferror(f)) {
+        int e = errno ? errno : EIO;
+        free(buf); fclose(f); errno = e; return -1;
+    }
     fclose(f);
     buf[n] = '\0';
     *text_out = buf;
@@ -78,7 +87,12 @@ int policy_store_load(policy_store_t *ps, char *err, size_t errcap) {
     char *text = NULL;
     size_t len = 0;
     if (read_whole_file(ps->path, &text, &len) != 0) {
-        if (err && errcap) snprintf(err, errcap, "no artifact at %s", ps->path);
+        int e = errno;
+        if (err && errcap) {
+            if (e == ENOENT) snprintf(err, errcap, "no artifact at %s", ps->path);
+            else snprintf(err, errcap, "cannot read artifact at %s: %s",
+                          ps->path, strerror(e));
+        }
         return -1;
     }
     int rc = policy_store_apply_text(ps, text, len, err, errcap);
