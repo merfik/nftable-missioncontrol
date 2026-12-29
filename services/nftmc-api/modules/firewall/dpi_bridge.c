@@ -86,25 +86,32 @@ static int write_all(int fd, const char *buf, size_t len) {
 /*
  * Read one \n-terminated line (bounded by BRIDGE_IO_TIMEOUT_MS via
  * SO_RCVTIMEO). Returns a strdup'd line without the newline, or NULL on
- * timeout/EOF/error.
+ * timeout/EOF/error. Per-call buffer (no shared static state) so the
+ * session thread and a concurrent policy push may read at the same time.
  */
 static char *read_line(int fd, size_t *line_out) {
-    static char buf[1 << 20];
+    size_t cap = 65536;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return NULL;
     size_t len = 0;
     for (;;) {
         char c;
         ssize_t n = read(fd, &c, 1);
         if (n < 0) {
             if (errno == EINTR) continue;
+            free(buf);
             return NULL;
         }
-        if (n == 0) return NULL; /* EOF */
+        if (n == 0) { free(buf); return NULL; } /* EOF */
         if (c == '\n') {
             buf[len] = '\0';
             if (line_out) *line_out = len;
-            return strdup(buf);
+            char *out = strdup(buf);
+            free(buf);
+            return out;
         }
-        if (len + 1 < sizeof(buf)) buf[len++] = c;
+        if (len + 1 < cap) buf[len++] = c;
+        /* overlong line: keep draining until newline but cap the stored prefix */
     }
 }
 
