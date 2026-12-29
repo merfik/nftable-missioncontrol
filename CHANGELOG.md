@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `nftmc-dpi` control socket group ownership now actually applies to the
+  on-disk socket (`chown(cs->socket_path, -1, gid)` instead of `fchown(lfd)`).
+  `fchown()` on an `AF_UNIX` socket descriptor only changes the anonymous
+  `sockfs` inode, leaving the filesystem socket created by `bind(2)` owned
+  by `nftmc-dpi:nftmc-dpi` mode `0660` — so the co-located `nftmc-api`
+  (user/group `nftmc`) got `EACCES` ("Permission denied") both from the DPI
+  feature gate and from the quarantine/policy bridge, found during M2-5 lab
+  bring-up on `fw-a`. Added `control_set_socket_owner()` and regression tests
+  checking the on-disk `stat().st_gid` and `0660` mode.
+
 - Quarantine feedback loop now enforces in **kernel nftables**, not just the
   DB (ROADMAP-2.0 Milestone 2 lab gate): `dpi_bridge` pushes an atomic
   idempotent `nft -f` batch (`add table` / `add set … flags timeout` / `add

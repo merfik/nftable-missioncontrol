@@ -3,6 +3,7 @@
 /* Integration tests for the nftmc-dpi control socket + policy store +
  * watchdog decision logic (ROADMAP-2.0 Milestone 2). Runs the real control
  * server in-process over a temp unix socket; no DB, no root, no NFQUEUE. */
+#include <grp.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -283,6 +284,41 @@ int main(void) {
         }
         struct stat st;
         check(stat(sock_path, &st) == 0 && S_ISSOCK(st.st_mode), "socket file exists");
+        check((st.st_mode & 0777) == 0660, "socket file mode is 0660");
+        check(stat(sock_path, &st) == 0 && st.st_gid == getegid(),
+              "socket file starts with process egid");
+
+        /* Regression (lab M2-5): chown on the path (not fchown on lfd) must
+           change st_gid of the socket file on disk. Pick another group the
+           test user belongs to (CI runners have e.g. docker group). */
+        {
+            gid_t groups[64];
+            int ng = getgroups(64, groups);
+            int picked = 0;
+            for (int i = 0; i < ng; i++) {
+                if (groups[i] == getegid() || groups[i] == st.st_gid) continue;
+                struct group *gr = getgrgid(groups[i]);
+                if (!gr) continue;
+                control_set_socket_owner(sock_path, gr->gr_name);
+                struct stat st2;
+                check(stat(sock_path, &st2) == 0 && st2.st_gid == groups[i] &&
+                      (st2.st_mode & 0777) == 0660,
+                      "control_set_socket_owner changes on-disk socket group");
+                picked = 1;
+                break;
+            }
+            (void)picked;
+            /* Restore egid and verify restore works too. */
+            gid_t eg = getegid();
+            struct group *og = getgrgid(eg);
+            if (og) control_set_socket_owner(sock_path, og->gr_name);
+            check(stat(sock_path, &st) == 0 && st.st_gid == eg,
+                  "socket group restored to egid");
+        }
+        /* Unknown group: no-op, socket remains usable at 0660. */
+        control_set_socket_owner(sock_path, "nftmc-nonexistent-group-xyz");
+        check(stat(sock_path, &st) == 0 && (st.st_mode & 0777) == 0660,
+              "unknown group leaves socket mode 0660");
 
         int fd = client_connect(sock_path);
         check(fd >= 0, "client connects");
