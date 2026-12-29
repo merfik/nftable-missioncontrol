@@ -640,7 +640,10 @@ static int dpi_write_policy_artifact(const char *json_text) {
     const char *dir = "/var/lib/nftmc/dpi";
     struct group *g = getgrnam("nftmc");
     if (mkdir(dir, 0750) != 0 && errno != EEXIST) return -1;
-    if (g) (void)chown(dir, -1, g->gr_gid); /* best effort: nftmc-dpi needs group r+x */
+    if (g) {
+        int crc = chown(dir, -1, g->gr_gid); /* best effort: nftmc-dpi needs group r+x */
+        (void)crc;
+    }
     char path[512], tmp[560];
     snprintf(path, sizeof(path), "%s/dpi_policy.json", dir);
     snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid());
