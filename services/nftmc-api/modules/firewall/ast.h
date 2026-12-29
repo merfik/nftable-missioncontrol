@@ -21,14 +21,12 @@
  * band is 0x01000000-0xFF000000; enforcement reserves the whole upper range
  * (>= 0x01000000) so no user mark can ever collide with DPI steering. See
  * docs/FIREWALL-MARKS.md for the full allocation.
+ *
+ * The band constants (NFTMC_DPI_MARK_MIN/MAX, nftmc_mark_dpi_reserved) live in
+ * shared/c/nftmc_dpi_policy.h — the same contract the nftmc-dpi daemon and the
+ * dpi_policy.json artifact use (Milestone 2).
  */
-#define NFTMC_DPI_MARK_MIN 0x01000000u
-#define NFTMC_DPI_MARK_MAX 0xFFFFFFFFu
-
-/* True when `mark` falls in the reserved DPI steering band. */
-static inline int nftmc_mark_dpi_reserved(unsigned long long mark) {
-    return mark >= NFTMC_DPI_MARK_MIN && mark <= NFTMC_DPI_MARK_MAX;
-}
+#include "nftmc_dpi_policy.h"
 
 /*
  * Render one AST statement (e.g. {"type":"match","left":"tcp dport","right":22}).

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #define _GNU_SOURCE
 #include "dpi.h"
-#include "nftmc_sha256.h"
+#include "nftmc_dpi_policy.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -572,27 +572,21 @@ int dpi_policy_finalize(const dpi_policy_t *p, char **json_out, char **sha256_ou
     size_t count = p->rules ? p->rules->data.array.count : 0;
     json_value_t *doc = json_object();
     if (!doc) return -1;
-    /* Documented checksum projection: version, tenant_id, count, rules. */
+    /* Documented checksum projection: version, tenant_id, count, rules
+       (shared/c/nftmc_dpi_policy.h — the daemon verifies with the same code). */
     json_object_set(doc, "version", json_number(1));
     json_object_set(doc, "tenant_id", json_number((double)p->tenant_id));
     json_object_set(doc, "count", json_number((double)count));
     json_object_set(doc, "rules", p->rules ? json_clone(p->rules) : json_array());
 
-    char *base = json_stringify(doc, 0);
-    if (!base) {
-        json_free(doc);
-        return -1;
-    }
     char sha[65] = "";
-    if (nftmc_sha256_hex(base, strlen(base), sha, sizeof(sha)) != 0) {
-        free(base);
+    if (dpi_policy_checksum(doc, sha, sizeof(sha)) != 0) {
         json_free(doc);
         return -1;
     }
     json_object_set(doc, "checksum", json_string(sha));
     char *full = json_stringify(doc, 0);
     json_free(doc);
-    free(base);
     if (!full) return -1;
 
     *json_out = full;

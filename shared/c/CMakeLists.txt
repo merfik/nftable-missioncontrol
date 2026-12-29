@@ -13,6 +13,7 @@ add_library(nftmc_shared STATIC
     nftmc_tls.c
     nftmc_http_client.c
     nftmc_exec.c
+    nftmc_dpi_policy.c
 )
 
 target_include_directories(nftmc_shared PUBLIC
