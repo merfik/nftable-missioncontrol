@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Control-plane DPI bridge (ROADMAP-2.0 Milestone 2): `dpi_bridge` in
+  `nftmc-api` keeps a resident session to the daemon's control socket —
+  heartbeats (liveness) + quarantine events. Every quarantine event is
+  audited (`dpi.quarantine`, hash-chained via the new `audit_system_event()`)
+  and, when `dpi_quarantine_table` is configured, inserted as a timed element
+  into the system-owned `@dpi_quarantine4/6` set of that table (re-quarantine
+  refreshes the timeout). Live applies now also **push** the finalized policy
+  to the daemon over the control socket (in addition to the artifact file);
+  a failed push with a non-empty policy surfaces as `dpi_push_warning`. New
+  api.conf keys `dpi_quarantine_table` / `dpi_quarantine_timeout`; new ctest
+  suite `dpi_bridge` (push accept/reject/absent + session heartbeats +
+  quarantine handling against fake daemons). Docs: API.md quarantine-loop
+  section, NFTMC-DPI.md API-side section.
 - NFQUEUE worker + verdict matching for `nftmc-dpi` (ROADMAP-2.0 Milestone
   2): `verdict.{h,c}` maps a queued packet (flow tuple + dissected protocol
   metadata) onto its `dpi_policy.json` entry — every `l7_match` must match

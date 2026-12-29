@@ -92,12 +92,26 @@ dissectors/verdict matcher have no external dependencies and build by
 default. The NFQUEUE worker joins behind the `-DENABLE_DPI=ON` library
 detection (libnetfilter-queue); minimal builds keep working without it.
 
+## API side (bridge)
+
+The control plane runs a resident **bridge session** (`dpi_bridge` in
+`nftmc-api`) on `dpi_control_socket`: it registers (hello), tracks the
+daemon's heartbeats (liveness) and receives quarantine events. Each event is
+audited (`dpi.quarantine`, hash-chained, system origin) and — when
+`dpi_quarantine_table` is configured — inserted as a timed element into the
+system-owned `@dpi_quarantine4/6` set of that table (re-quarantining refreshes
+the timeout; `dpi_quarantine_timeout` is the default). Live applies push the
+finalized policy to the daemon in addition to writing the artifact file; a
+failed push with a non-empty policy surfaces as `dpi_push_warning`.
+
 ## Status
 
 Milestone 2: control protocol, policy store (schema + checksum validated
 atomic swaps), heartbeat, quarantine event channel, self-watchdog, service
 integration, dissectors (TLS ClientHello + JA4, HTTP/1.1, DNS), the verdict
-matcher and the NFQUEUE worker (`ENABLE_DPI` builds). Unit suites:
-`dpi_daemon`, `dpi_dissect`, `dpi_verdict`. End-to-end kernel enforcement
-(queued traffic, fail-open stop-and-hang, quarantine loop) and the recorded
-throughput target land with the Milestone 2 lab step.
+matcher, the NFQUEUE worker (`ENABLE_DPI` builds) and the API-side bridge
+(session, heartbeats, quarantine insertion, policy push). Unit suites:
+`dpi_daemon`, `dpi_dissect`, `dpi_verdict`, `dpi_bridge`. End-to-end kernel
+enforcement (queued traffic, fail-open stop-and-hang, quarantine loop on the
+gateway VMs) and the recorded throughput target land with the Milestone 2
+lab step.

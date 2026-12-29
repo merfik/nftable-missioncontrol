@@ -3,6 +3,7 @@
 #include "firewall.h"
 #include "ast.h"
 #include "dpi.h"
+#include "dpi_bridge.h"
 #include "sets.h"
 #include "transfer.h"
 #include "approval.h"
@@ -679,7 +680,9 @@ static int handle_apply(http_request_t *req, http_response_t *res, void *ud) {
      * rendered steering rules exactly (same deterministic render pass).
      */
     char *dpi_json = NULL, *dpi_sha = NULL;
+    int dpi_nonempty = 0;
     if (dpi_policy) {
+        dpi_nonempty = !dpi_policy_is_empty(dpi_policy);
         if (dpi_policy_finalize(dpi_policy, &dpi_json, &dpi_sha) != 0) {
             free(dpi_json); dpi_json = NULL;
             free(dpi_sha); dpi_sha = NULL;
@@ -739,9 +742,23 @@ static int handle_apply(http_request_t *req, http_response_t *res, void *ud) {
             json_object_set(obj, "warning",
                             json_string("apply succeeded but history snapshot was not recorded"));
         }
-        if (dpi_json && dpi_write_policy_artifact(dpi_json) != 0) {
-            json_object_set(obj, "dpi_warning",
-                            json_string("apply succeeded but /var/lib/nftmc/dpi/dpi_policy.json was not written"));
+        if (dpi_json) {
+            if (dpi_write_policy_artifact(dpi_json) != 0) {
+                json_object_set(obj, "dpi_warning",
+                                json_string("apply succeeded but /var/lib/nftmc/dpi/dpi_policy.json was not written"));
+            }
+            /* Push the policy to the daemon over its control socket (the
+               resident bridge session carries heartbeats/quarantine events;
+               this push is a short-lived connection). A failed push only
+               matters when there is something to enforce — an empty policy
+               with no daemon has nothing to black-hole. */
+            char perr[200] = "";
+            if (dpi_bridge_push_policy(dpi_json, perr, sizeof(perr)) != 0 &&
+                dpi_nonempty) {
+                json_object_set(obj, "dpi_push_warning",
+                                json_string(perr[0] ? perr
+                                          : "daemon policy push failed"));
+            }
         }
     }
     json_free(cur_doc);
@@ -949,4 +966,5 @@ int firewall_init(db_pool_t *pool) {
 }
 
 void firewall_shutdown(void) {
+    dpi_bridge_stop();
 }

@@ -102,6 +102,9 @@ void dpi_gate_configure(const char *socket_path, int proto_min, int timeout_ms);
 /* Minimum protocol version this build accepts from the daemon. */
 int dpi_gate_proto_min(void);
 
+/* The configured daemon control socket (also used by the DPI bridge). */
+const char *dpi_control_socket_path(void);
+
 /*
  * Probe the daemon control socket. Returns 1 when a daemon with a sufficient
  * protocol version answers, 0 otherwise; on failure a human-readable reason

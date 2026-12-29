@@ -22,6 +22,16 @@ const char *request_client_ip(http_request_t *req);
 /* http audit hook (user_data = db_pool_t*). */
 void audit_request(http_request_t *req, int status, const char *response_body, void *user_data);
 
+/*
+ * System-originated event (no user session): tenant 1, user_id NULL, hash
+ * chain maintained like every other entry. Used by the DPI bridge for
+ * quarantine insertions into the system-owned sets (ROADMAP-2.0 M2).
+ * `diff` stays caller-owned.
+ */
+void audit_system_event(db_pool_t *pool, const char *action,
+                        const char *target_type, const char *target_id,
+                        const char *ip, json_value_t *diff);
+
 /* Login attempts are audited explicitly (no session exists yet). */
 void audit_login_attempt(db_pool_t *pool, http_request_t *req, const char *username,
                          int user_id, int tenant_id, int status);

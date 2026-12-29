@@ -11,6 +11,7 @@
 #include "metrics.h"
 #include "firewall.h"
 #include "dpi.h"
+#include "dpi_bridge.h"
 #include "network.h"
 #include "system.h"
 #include "admin.h"
@@ -237,6 +238,20 @@ int main(int argc, char *argv[]) {
             return 0;
         }
     }
+
+    /* DPI bridge (ROADMAP-2.0 Milestone 2): resident session to the
+       nftmc-dpi daemon — heartbeats (liveness) + quarantine events into the
+       system-owned sets. Fails soft; the API keeps running without it. */
+    dpi_bridge_config_t dpi_bc = {
+        .pool = g_db_pool,
+        .socket_path = config_get_string(cfg, "dpi_control_socket",
+                                         NFTMC_DPI_GATE_DEFAULT_SOCKET),
+        .quarantine_table = config_get_string(cfg, "dpi_quarantine_table", ""),
+        .quarantine_timeout = config_get_int(cfg, "dpi_quarantine_timeout",
+                                             3600),
+    };
+    if (dpi_bridge_start(&dpi_bc) != 0)
+        syslog(LOG_WARNING, "Failed to start the DPI bridge session thread");
 
     int backlog = config_get_int(cfg, "backlog", 128);
     g_server = http_server_create(socket_path, backlog);

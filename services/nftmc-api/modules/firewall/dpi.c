@@ -424,6 +424,11 @@ int dpi_gate_proto_min(void) {
     return g_gate.proto_min;
 }
 
+/* The configured daemon control socket (shared with the DPI bridge). */
+const char *dpi_control_socket_path(void) {
+    return g_gate.socket_path;
+}
+
 static int write_all(int fd, const char *buf, size_t len) {
     size_t off = 0;
     while (off < len) {
