@@ -64,10 +64,11 @@ static int build_ch(uint8_t *out, size_t cap, size_t *outlen,
     /* wrap: handshake header + TLS record */
     size_t need = 5 + 4 + b;
     if (need > cap) return -1;
+    /* RFC 8446 §5.1: content_type(1), legacy_record_version(2), length(2). */
     out[0] = 0x16; /* handshake */
-    out[1] = (uint8_t)((4 + b) >> 8);
-    out[2] = (uint8_t)((4 + b) & 0xff);
-    out[3] = 0x03; out[4] = 0x01; /* record version: TLS 1.0 (ignored per spec) */
+    out[1] = 0x03; out[2] = 0x01; /* legacy_record_version: TLS 1.0 */
+    out[3] = (uint8_t)((4 + b) >> 8);
+    out[4] = (uint8_t)((4 + b) & 0xff);
     size_t h = 5;
     out[h++] = 0x01; /* ClientHello */
     out[h++] = (uint8_t)((b >> 16) & 0xff);
@@ -301,6 +302,50 @@ int main(void) {
         check(dissect_tls_clienthello(buf, l, &t) == -1, "wrong handshake type rejected");
         buf[5] = 0x01;
         check(dissect_tls_clienthello(buf, l - 10, &t) == -1, "truncated record rejected");
+
+        /* Regression: real TLS record header (0x0301 version + length at [3..4])
+         * where declared record length is smaller than handshake length. */
+        build_ch(buf, sizeof(buf), &l, SPEC_CIPHERS, 15, spec_exts, 16, 0x0303);
+        buf[3] = 0x03; buf[4] = 0x01; /* pretend length is 0x0301 = 769 */
+        check(dissect_tls_clienthello(buf, l, &t) == -1,
+              "declared record length shorter than handshake rejected");
+    }
+
+    /* ---------- realistic large TLS 1.3 ClientHello (> 769 bytes record) ---------- */
+    {
+        /* Modern OpenSSL/Chrome ClientHellos carry a multi-hundred-byte
+         * key_share (X25519 + secp256r1 + post-quantum / large groups) and
+         * exceed 769 bytes on the wire with legacy_record_version 0x0301. */
+        uint8_t big_sni[64];
+        size_t bsni_len = mk_sni("quarantine.m2lab.test", big_sni, sizeof(big_sni));
+        uint8_t ks[1204];
+        ks[0] = 0x04; ks[1] = 0xb0; /* client_shares vector len = 1200 */
+        ks[2] = 0x00; ks[3] = 0x1d; /* group x25519 */
+        ks[4] = 0x04; ks[5] = 0x9c; /* key_exchange len = 1180 */
+        for (size_t i = 6; i < sizeof(ks); i++) ks[i] = (uint8_t)(i & 0x3f);
+        ext_t big_exts[3];
+        big_exts[0] = (ext_t){ 0x0000, big_sni, bsni_len };
+        big_exts[1] = (ext_t){ 0x0033, ks, sizeof(ks) };
+        big_exts[2] = (ext_t){ 0x002b, (uint8_t *)svdata, sv_len };
+
+        size_t bl = 0;
+        check(build_ch(buf, sizeof(buf), &bl, SPEC_CIPHERS, 15, big_exts, 3, 0x0303) == 0,
+              "large ClientHello built");
+        check(bl > 769 + 5, "large ClientHello record exceeds 769 bytes");
+        check(buf[1] == 0x03 && buf[2] == 0x01, "legacy_record_version is 0x0301");
+        check(dissect_tls_clienthello(buf, bl, &tls) == 0,
+              "large (>769B) TLS 1.3 ClientHello dissected");
+        if (tls.valid) {
+            check(strcmp(tls.sni, "quarantine.m2lab.test") == 0,
+                  "large ClientHello SNI extracted");
+            check(tls.version == 0x0304, "large ClientHello version 1.3");
+        }
+
+        /* Tampering the declared record length to 0x0301 must reject even
+         * when the full bytes are present in the packet buffer. */
+        buf[3] = 0x03; buf[4] = 0x01;
+        check(dissect_tls_clienthello(buf, bl, &tls) == -1,
+              "real-header ClientHello with mismatched record length rejected");
     }
 
     /* ---------- HTTP/1.1 ---------- */
