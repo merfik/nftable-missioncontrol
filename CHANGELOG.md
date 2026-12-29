@@ -19,7 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `chown`s `/var/lib/nftmc/dpi` group `nftmc` when needed). Also
   `policy_store_load` now reports the real reason (`cannot read artifact ...:
   Permission denied` / `Is a directory`) instead of `no artifact` for every
-  read failure, and checks `ferror()` after `fread()`.
+  read failure, and checks `ferror()` after `fread()`. Artifact reads now use
+  `fstat()` (regular files only, capped at 16 MiB) instead of `fseek`/`ftell`,
+  which could return `LONG_MAX` on directories under some filesystems.
 
 - `nftmc-dpi` control socket group ownership now actually applies to the
   on-disk socket (`chown(cs->socket_path, -1, gid)` instead of `fchown(lfd)`).

@@ -7,6 +7,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* Bound policy artifact size so a corrupt/oversized file cannot trigger a
+ * huge allocation at startup (control socket requests are capped at 1 MiB). */
+#define POLICY_STORE_MAX_BYTES (16u * 1024u * 1024u)
 
 /*
  * Policy store implementation — see policy_store.h. The mutex guards the
@@ -56,17 +62,27 @@ static int install_locked(policy_store_t *ps, json_value_t *doc) {
 static int read_whole_file(const char *path, char **text_out, size_t *len_out) {
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
-    if (fseek(f, 0, SEEK_END) != 0) {
+    struct stat st;
+    if (fstat(fileno(f), &st) != 0) {
         int e = errno ? errno : EIO; fclose(f); errno = e; return -1;
     }
-    long sz = ftell(f);
-    if (sz < 0) {
-        int e = errno ? errno : EIO; fclose(f); errno = e; return -1;
+    /* Use fstat, NOT fseek/ftell: lseek(SEEK_END) on directories can return
+       huge offsets (LONG_MAX on ext4/overlayfs -> SIZE_MAX+1 malloc under
+       ASan) and size 0 on some filesystems. Policy files are regular files. */
+    if (!S_ISREG(st.st_mode)) {
+        fclose(f);
+        errno = S_ISDIR(st.st_mode) ? EISDIR : EINVAL;
+        return -1;
     }
-    rewind(f);
-    char *buf = malloc((size_t)sz + 1);
+    if (st.st_size < 0 || (unsigned long long)st.st_size > POLICY_STORE_MAX_BYTES) {
+        fclose(f);
+        errno = EFBIG;
+        return -1;
+    }
+    size_t sz = (size_t)st.st_size;
+    char *buf = malloc(sz + 1);
     if (!buf) { fclose(f); errno = ENOMEM; return -1; }
-    size_t n = fread(buf, 1, (size_t)sz, f);
+    size_t n = fread(buf, 1, sz, f);
     if (ferror(f)) {
         int e = errno ? errno : EIO;
         free(buf); fclose(f); errno = e; return -1;

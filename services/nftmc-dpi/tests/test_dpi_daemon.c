@@ -209,6 +209,22 @@ int main(void) {
         policy_store_free(&store);
         if (d) rmdir(d);
 
+        /* Oversized regular file rejected before allocation. */
+        char bpath[] = "/tmp/nftmc-test-dpi-big-XXXXXX";
+        int bfd = mkstemp(bpath);
+        check(bfd >= 0, "mkstemp for oversized artifact test");
+        if (bfd >= 0) {
+            int trc = ftruncate(bfd, (off_t)17 * 1024 * 1024);
+            check(trc == 0, "ftruncate sparse oversized artifact");
+            close(bfd);
+            policy_store_init(&store, bpath);
+            rc = policy_store_load(&store, err, sizeof(err));
+            check(rc != 0 && strstr(err, "File too large") != NULL,
+                  "oversized artifact rejected with EFBIG");
+            policy_store_free(&store);
+            unlink(bpath);
+        }
+
         if (geteuid() != 0) {
             char fpath[] = "/tmp/nftmc-test-dpi-0600-XXXXXX";
             int fd = mkstemp(fpath);
