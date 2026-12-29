@@ -7,6 +7,7 @@ cmake_minimum_required(VERSION 3.16)
 
 add_library(nftmc_dpi STATIC
     control.c
+    dissect.c
     policy_store.c
     watchdog.c
 )
