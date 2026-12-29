@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Timed named-set elements no longer resurrect after expiring in the kernel
+  or reset to full timeout on a full firewall apply. `load_table_sets`
+  (`nft.c`) now filters out expired `nft_set_elements` rows and renders each
+  surviving timed element with its remaining TTL
+  (`timeout_secs - TIMESTAMPDIFF(SECOND, created_at, NOW())`, floored at 1s),
+  and `dpi_bridge` `insert_element` refreshes `created_at=CURRENT_TIMESTAMP`
+  on `ON DUPLICATE KEY UPDATE` so re-quarantining an IP restarts its DB TTL
+  window alongside the kernel timeout refresh.
+
 - `nftmc-dpi` now reloads the last applied policy artifact on restart instead
   of silently starting with an empty policy (found during M2-5 lab bring-up on
   `fw-a`). `nftmc-api` runs with `Group=www-data` (`SupplementaryGroups=nftmc`),
