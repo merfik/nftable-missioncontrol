@@ -14,6 +14,7 @@
  * plane, policy and liveness machinery.
  */
 #include "control.h"
+#include "nfqueue.h"
 #include "policy_store.h"
 #include "watchdog.h"
 #include "nftmc_config.h"
@@ -88,6 +89,27 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+#ifdef NFTMC_DPI_NFQUEUE
+    /* The worker binds the NFQUEUE numbers the policy steers into. Failing
+       to start it is fatal: a daemon that claims liveness (hello) without
+       enforcing would be worse than none — systemd retries. */
+    nfq_config_t nqcfg = {
+        .store = &store,
+        .control = cs,
+        .queue_maxlen = config_get_int(cfg, "queue_maxlen", 5000),
+        .fail_open = config_get_int(cfg, "queue_fail_open", 1),
+        .quarantine_timeout = config_get_int(cfg, "quarantine_timeout", 3600),
+    };
+    nfq_worker_t *nq = nfq_worker_start(&nqcfg, err, sizeof(err));
+    if (!nq) {
+        syslog(LOG_ERR, "nftmc-dpi: NFQUEUE worker failed: %s", err);
+        control_stop(cs);
+        policy_store_free(&store);
+        closelog();
+        return 1;
+    }
+#endif
+
     sigset_t set;
     sigemptyset(&set);
     sigaddset(&set, SIGTERM);
@@ -102,6 +124,9 @@ int main(int argc, char **argv) {
     sigwait(&set, &sig);
     syslog(LOG_INFO, "nftmc-dpi: signal %d, shutting down", sig);
 
+#ifdef NFTMC_DPI_NFQUEUE
+    nfq_worker_stop(nq);
+#endif
     control_stop(cs);
     policy_store_free(&store);
     closelog();

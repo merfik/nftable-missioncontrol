@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- NFQUEUE worker + verdict matching for `nftmc-dpi` (ROADMAP-2.0 Milestone
+  2): `verdict.{h,c}` maps a queued packet (flow tuple + dissected protocol
+  metadata) onto its `dpi_policy.json` entry — every `l7_match` must match
+  (AND; undissected protocols fail open), a matching `quarantine` statement
+  yields a drop/mark verdict + IPC event (source IP, timeout), `tls_inspect`
+  captures SNI/ALPN/JA4 metadata. `nfqueue.{h,c}` (built behind
+  `-DENABLE_DPI=ON` + libnetfilter_queue) binds the queue numbers the policy
+  steers into, maps packets to entries by **meta mark**, runs the dissectors
+  and issues `NF_ACCEPT`/`NF_DROP` verdicts; quarantine verdicts are pushed
+  over the control socket for the API's system-owned set insertion.
+  Fail-open hardening per the roadmap: per-queue length limits
+  (`queue_maxlen`) and `NFQA_CFG_F_FAIL_OPEN` (`queue_fail_open`, default
+  on) so a full queue accepts instead of dropping; combined with the
+  self-watchdog, neither overload nor a hang can stall the dataplane.
+  Queue steering now renders `ct mark set <id> meta mark set <id> queue ...`
+  — the meta mark is the daemon-readable channel (libnetfilter_queue exposes
+  `NFQA_MARK`, not the ct mark; docs/FIREWALL-MARKS.md updated). New ctest
+  suite `dpi_verdict` (flow parsing, match matrix, regex ops, quarantine +
+  metadata capture, malformed entries).
 - Plaintext/metadata dissectors for `nftmc-dpi`
   (`services/nftmc-dpi/dissect.{h,c}`, ROADMAP-2.0 Milestone 2): TLS
   ClientHello (SNI, first ALPN, effective version, GREASE-filtered cipher /

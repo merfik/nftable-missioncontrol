@@ -36,8 +36,12 @@ the reserved band (split compilation — `modules/firewall/dpi.c`):
   in render order (table id, chain id, `index_in_chain`, rule id). The same
   rule always gets the same mark, so the kernel script and the
   `dpi_policy.json` artifact (`rules[].mark`) stay in sync.
-- **Queue steering**: `ct mark set <id> queue num <N> bypass` (`N` from the
-  statement's `queue_num`).
+- **Queue steering**: `ct mark set <id> meta mark set <id> queue num <N>
+  bypass` (`N` from the statement's `queue_num`). The id rides in **both**
+  marks: `ct mark` per the roadmap (conntrack-visible for Milestone 3+
+  consumers) and `meta mark` — the channel the nftmc-dpi daemon can actually
+  read off a queued packet (libnetfilter_queue exposes `NFQA_MARK`, not the
+  ct mark).
 - **TPROXY steering**: `ct mark set <id> tproxy to :<port> meta mark set 0x1`.
   The optional `@tls_bypass4`/`@tls_bypass6` exclusions are kernelised only
   in a matching `ip`/`ip6` table (`ip daddr != @tls_bypass4 …` /
