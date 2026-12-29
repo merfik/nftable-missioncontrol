@@ -100,9 +100,9 @@ int main(void) {
     /* ---------- missing projection keys ---------- */
     {
         json_value_t *doc = make_doc();
-        json_value_t *rules = json_object_get(doc, "rules");
-        check(dpi_policy_projection(doc) != NULL, "projection ok before removal");
-        (void)rules;
+        json_value_t *proj = dpi_policy_projection(doc);
+        check(proj != NULL, "projection ok on a complete doc");
+        json_free(proj);
         /* rebuild without the rules key */
         json_value_t *partial = json_object();
         json_object_set(partial, "version", json_number(1));
