@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `scripts/m2-lab-gates.sh` — reproducible M2-5 lab exit-gate harness
+  (quarantine loop, throughput, valgrind zero-leak, stop/hang fail-open).
+- `docs/M2-LAB-REPORT.md` — M2-5 lab exit-gate results with exact
+  numbers, commands, and per-gate pass/fail (quarantine ✅, throughput
+  ✅ ~1392 Mbps / 200 conns, valgrind ⚠️ env timing, stop fail-open ✅,
+  hang fail-open ✅).
+
 ### Fixed
 - `nftmc-dpi` TLS ClientHello dissector now reads the 5-octet TLS record
   header correctly: `length` is bytes 3–4 (`legacy_record_version` is bytes
