@@ -371,6 +371,40 @@ int main(void) {
         dpi_bridge_set_nft_apply_hook(NULL);
     }
 
+    /* ---------- regression: char[64] table name (like g_bridge.quarantine_table) ---------- */
+    {
+        /* The DPI bridge stores the quarantine table name in a fixed-size
+           char array (char quarantine_table[64]). The old db_stmt string
+           binder expected char** and dereferenced &array as a pointer,
+           reading the array contents as a garbage address -> SIGSEGV.
+           Verify the render + kernel-push paths accept a char array name. */
+        char table_name[64];
+        snprintf(table_name, sizeof(table_name), "nftmc_quar");
+        char out[1024];
+        check(dpi_bridge_render_quarantine_nft("inet", table_name, 0,
+                                               "198.51.100.7", 120, 3600,
+                                               out, sizeof(out)) == 0,
+              "render v4 nft batch with char[64] table name");
+        check(strstr(out, "add table inet nftmc_quar\n") != NULL,
+              "render has add table with array-stored name");
+        check(strstr(out, "add element inet nftmc_quarantine4 { 198.51.100.7 timeout 120s }") != NULL,
+              "render has element with array-stored table name");
+
+        dpi_bridge_set_nft_apply_hook(fake_nft_ok);
+        g_fake_calls = 0;
+        g_fake_fail = 0;
+        g_fake_script[0] = '\0';
+        char err[160] = "";
+        check(dpi_bridge_push_quarantine_kernel("inet", table_name, 0,
+                                                 "203.0.113.55", 120, 3600,
+                                                 err, sizeof(err)) == 0,
+              "kernel push with char[64] table name");
+        check(g_fake_calls == 1, "executor called once for array-stored name");
+        check(strstr(g_fake_script, "add table inet nftmc_quar\n") != NULL,
+              "executor saw rendered batch with array-stored table name");
+        dpi_bridge_set_nft_apply_hook(NULL);
+    }
+
     /* ---------- resident session survives idle gaps (no 1s reconnect churn) ---------- */
     {
         snprintf(path, sizeof(path), "/tmp/nftmc-test-bridge-idle.sock");

@@ -233,16 +233,16 @@ long long terminal_session_open(db_pool_t *pool, http_request_t *req, int server
         int rc;
         if (server_id > 0 && user_id > 0) {
             rc = db_stmt_exec(stmt, 1, &tenant_id, 1, &user_id, 1, &server_id,
-                              2, &username, 2, &ip_ptr);
+                              2, &username, 2, ip_ptr);
         } else if (server_id > 0) {
             rc = db_stmt_exec(stmt, 1, &tenant_id, 0, 1, &server_id,
-                              2, &username, 2, &ip_ptr);
+                              2, &username, 2, ip_ptr);
         } else if (user_id > 0) {
             rc = db_stmt_exec(stmt, 1, &tenant_id, 1, &user_id, 0,
-                              2, &username, 2, &ip_ptr);
+                              2, &username, 2, ip_ptr);
         } else {
             rc = db_stmt_exec(stmt, 1, &tenant_id, 0, 0,
-                              2, &username, 2, &ip_ptr);
+                              2, &username, 2, ip_ptr);
         }
         if (rc == 0) id = (long long)mysql_stmt_insert_id(stmt);
         db_stmt_close(stmt);
@@ -266,10 +266,10 @@ void terminal_session_close(db_pool_t *pool, long long session_id,
         "status=?, close_reason=? WHERE id=?");
     if (stmt) {
         if (reason_copy) {
-            db_stmt_exec(stmt, 3, &bi, 3, &bo, 2, &status_copy, 2, &reason_copy,
+            db_stmt_exec(stmt, 3, &bi, 3, &bo, 2, status_copy, 2, reason_copy,
                          3, &session_id);
         } else {
-            db_stmt_exec(stmt, 3, &bi, 3, &bo, 2, &status_copy, 0, 3, &session_id);
+            db_stmt_exec(stmt, 3, &bi, 3, &bo, 2, status_copy, 0, 3, &session_id);
         }
         db_stmt_close(stmt);
     }

@@ -223,7 +223,7 @@ static int handle_tables_create(http_request_t *req, http_response_t *res, void 
     if (!conn) return http_response_text(res, 500, "DB unavailable");
     MYSQL_STMT *stmt = db_prepare(conn, "INSERT INTO nft_tables (tenant_id,family,name) VALUES (?,?,?)");
     if (!stmt) { db_pool_release(pool, conn); return http_response_text(res, 500, "DB prepare failed"); }
-    int rc = db_stmt_exec(stmt, 1, &tid, 2, &family, 2, &name);
+    int rc = db_stmt_exec(stmt, 1, &tid, 2, family, 2, name);
     long long id = rc == 0 ? (long long)mysql_stmt_insert_id(stmt) : -1;
     db_stmt_close(stmt);
     db_pool_release(pool, conn);
@@ -309,8 +309,8 @@ static int handle_chains_create(http_request_t *req, http_response_t *res, void 
     MYSQL_STMT *stmt = db_prepare(conn,
         "INSERT INTO nft_chains (table_id,name,type,hook,priority,policy) VALUES (?,?,?,?,?,?)");
     if (!stmt) { db_pool_release(pool, conn); return http_response_text(res, 500, "DB prepare failed"); }
-    int rc = db_stmt_exec(stmt, 1, &table_id, 2, &name, 2, &type,
-                          2, &hook, 1, &priority, 2, &policy);
+    int rc = db_stmt_exec(stmt, 1, &table_id, 2, name, 2, type,
+                          2, &hook, 1, &priority, 2, policy);
     long long id = rc == 0 ? (long long)mysql_stmt_insert_id(stmt) : -1;
     db_stmt_close(stmt);
     db_pool_release(pool, conn);
@@ -429,7 +429,7 @@ static int handle_rules_create(http_request_t *req, http_response_t *res, void *
         "INSERT INTO nft_rules (chain_id,index_in_chain,expr,expr_raw,expr_version,comment) VALUES (?,?,?,?,?,?)");
     if (!stmt) { free(expr_str); db_pool_release(pool, conn); return http_response_text(res, 500, "DB prepare failed"); }
     int ev = 1;
-    int rc = db_stmt_exec(stmt, 1, &chain_id, 1, &index, 2, &expr_str, 2, &eraw, 1, &ev, 2, &comment);
+    int rc = db_stmt_exec(stmt, 1, &chain_id, 1, &index, 2, expr_str, 2, eraw, 1, &ev, 2, comment);
     long long id = rc == 0 ? (long long)mysql_stmt_insert_id(stmt) : -1;
     db_stmt_close(stmt);
     free(expr_str);
@@ -556,18 +556,18 @@ static int handle_rules_update(http_request_t *req, http_response_t *res, void *
         stmt = db_prepare(conn, "UPDATE nft_rules SET index_in_chain=COALESCE(?,index_in_chain),expr=?,expr_raw=?,expr_version=expr_version+1,comment=? WHERE id=?");
         const char *eraw = *expr_raw ? expr_raw : NULL;
         char *expr_val = expr_str ? expr_str : "null";
-        if (stmt && index >= 0) rc = db_stmt_exec(stmt, 1, &index, 2, &expr_val, 2, &eraw, 2, &comment, 1, &id);
-        else if (stmt) rc = db_stmt_exec(stmt, 0, 2, &expr_val, 2, &eraw, 2, &comment, 1, &id);
+        if (stmt && index >= 0) rc = db_stmt_exec(stmt, 1, &index, 2, expr_val, 2, eraw, 2, comment, 1, &id);
+        else if (stmt) rc = db_stmt_exec(stmt, 0, 2, expr_val, 2, eraw, 2, comment, 1, &id);
     } else if (expr_str) {
         stmt = db_prepare(conn, "UPDATE nft_rules SET index_in_chain=COALESCE(?,index_in_chain),expr=?,expr_version=expr_version+1,comment=? WHERE id=?");
-        if (stmt && index >= 0) rc = db_stmt_exec(stmt, 1, &index, 2, &expr_str, 2, &comment, 1, &id);
-        else if (stmt) rc = db_stmt_exec(stmt, 0, 2, &expr_str, 2, &comment, 1, &id);
+        if (stmt && index >= 0) rc = db_stmt_exec(stmt, 1, &index, 2, expr_str, 2, comment, 1, &id);
+        else if (stmt) rc = db_stmt_exec(stmt, 0, 2, expr_str, 2, comment, 1, &id);
     } else if (index >= 0) {
         stmt = db_prepare(conn, "UPDATE nft_rules SET index_in_chain=?,comment=? WHERE id=?");
-        if (stmt) rc = db_stmt_exec(stmt, 1, &index, 2, &comment, 1, &id);
+        if (stmt) rc = db_stmt_exec(stmt, 1, &index, 2, comment, 1, &id);
     } else {
         stmt = db_prepare(conn, "UPDATE nft_rules SET comment=? WHERE id=?");
-        if (stmt) rc = db_stmt_exec(stmt, 2, &comment, 1, &id);
+        if (stmt) rc = db_stmt_exec(stmt, 2, comment, 1, &id);
     }
     db_stmt_close(stmt);
     free(expr_str);

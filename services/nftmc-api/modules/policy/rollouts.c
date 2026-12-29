@@ -110,7 +110,7 @@ static void target_update(db_pool_t *pool, int target_id, const char *status,
     char *ep = (char *)(error && *error ? error : NULL);
     char *pp = (char *)(previous_state && *previous_state ? previous_state : NULL);
     if (stmt) {
-        db_stmt_exec(stmt, 2, &sp, 2, &ep, 2, &pp, 1, &target_id);
+        db_stmt_exec(stmt, 2, sp, 2, ep, 2, pp, 1, &target_id);
         db_stmt_close(stmt);
     }
     db_pool_release(pool, conn);
@@ -126,7 +126,7 @@ static void rollout_update_status(db_pool_t *pool, int rollout_id,
     char *sp = (char *)status;
     int fin = finished ? 1 : 0;
     if (stmt) {
-        db_stmt_exec(stmt, 2, &sp, 1, &fin, 1, &rollout_id);
+        db_stmt_exec(stmt, 2, sp, 1, &fin, 1, &rollout_id);
         db_stmt_close(stmt);
     }
     db_pool_release(pool, conn);
@@ -148,7 +148,7 @@ static int rollout_claim_status(db_pool_t *pool, int rollout_id,
     char *fp = (char *)from_status;
     int won = 0;
     if (stmt) {
-        db_stmt_exec(stmt, 2, &sp, 1, &rollout_id, 2, &fp);
+        db_stmt_exec(stmt, 2, sp, 1, &rollout_id, 2, fp);
         won = (mysql_stmt_affected_rows(stmt) == 1);
         db_stmt_close(stmt);
     }
@@ -166,7 +166,7 @@ static void rollout_finish_guarded(db_pool_t *pool, int rollout_id, const char *
         "WHERE id=? AND status NOT IN ('pending','rolled_back')");
     char *sp = (char *)status;
     if (stmt) {
-        db_stmt_exec(stmt, 2, &sp, 1, &rollout_id);
+        db_stmt_exec(stmt, 2, sp, 1, &rollout_id);
         db_stmt_close(stmt);
     }
     db_pool_release(pool, conn);
@@ -246,7 +246,7 @@ static void update_config_baseline(db_pool_t *pool, int tenant_id, int server_id
         "UPDATE servers SET config_checksum=? WHERE id=? AND tenant_id=?");
     char *sp = sum;
     if (stmt) {
-        db_stmt_exec(stmt, 2, &sp, 1, &server_id, 1, &tenant_id);
+        db_stmt_exec(stmt, 2, sp, 1, &server_id, 1, &tenant_id);
         db_stmt_close(stmt);
     }
     db_pool_release(pool, conn);
@@ -628,12 +628,12 @@ static int handle_rollouts_create(http_request_t *req, http_response_t *res, voi
             if (group_id > 0) {
                 int gid = group_id;
                 insert_rc = db_stmt_exec(rstmt, 1, &tid, 1, &template_id, 1, &version,
-                                         1, &gid, 1, &canary, 2, &mp, 1, &batch_size,
+                                         1, &gid, 1, &canary, 2, mp, 1, &batch_size,
                                          1, &max_failures, 1, &auto_rollback,
                                          2, &hash_p, 1, &uid);
             } else {
                 insert_rc = db_stmt_exec(rstmt, 1, &tid, 1, &template_id, 1, &version,
-                                         0, 1, &canary, 2, &mp, 1, &batch_size,
+                                         0, 1, &canary, 2, mp, 1, &batch_size,
                                          1, &max_failures, 1, &auto_rollback,
                                          2, &hash_p, 1, &uid);
             }

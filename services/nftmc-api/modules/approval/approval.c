@@ -69,7 +69,7 @@ int approval_policy_lookup(db_pool_t *pool, int tenant_id, const char *action,
         "ORDER BY FIELD(scope_type,'server','group','global') LIMIT 1");
     char *ap = (char *)action;
     json_value_t *row = NULL;
-    int rc = stmt ? db_stmt_query_single(stmt, &row, 1, &tenant_id, 2, &ap,
+    int rc = stmt ? db_stmt_query_single(stmt, &row, 1, &tenant_id, 2, ap,
                                          1, &server_id, 1, &server_id) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
@@ -126,7 +126,7 @@ int approval_require(http_request_t *req, http_response_t *res, db_pool_t *pool,
                     "WHERE tenant_id=? AND action=? AND enabled=1 AND scope_type<>'global'");
                 char *ap = (char *)action;
                 json_value_t *r2 = NULL;
-                int crc = chk ? db_stmt_query_single(chk, &r2, 1, &tid, 2, &ap) : -1;
+                int crc = chk ? db_stmt_query_single(chk, &r2, 1, &tid, 2, ap) : -1;
                 int n_scoped = (crc == 0 && r2 && r2->type == JSON_OBJECT)
                     ? atoi(json_get_string(r2, "n", "0")) : 0;
                 if (chk) db_stmt_close(chk);
@@ -228,7 +228,7 @@ int approval_require(http_request_t *req, http_response_t *res, db_pool_t *pool,
     char *hp = hash;
     json_value_t *row = NULL;
     if (find && db_stmt_query_single(find, &row, 1, &tenant_id, 1, &user_id,
-                                     2, &ap, 2, &tp, 2, &ip, 2, &hp) == 0 &&
+                                     2, &ap, 2, tp, 2, ip, 2, hp) == 0 &&
         row && row->type == JSON_OBJECT) {
         approval_id = atoi(json_get_string(row, "id", "0"));
     }
@@ -241,8 +241,8 @@ int approval_require(http_request_t *req, http_response_t *res, db_pool_t *pool,
             "server_id,payload_hash,payload,requested_by,required_approvals,expires_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,DATE_ADD(NOW(), INTERVAL ? MINUTE))");
         char *payload_p = (char *)(payload ? payload : "");
-        if (ins && db_stmt_exec(ins, 1, &tenant_id, 2, &ap, 2, &tp, 2, &ip,
-                                 1, &server_id, 2, &hp, 2, &payload_p,
+        if (ins && db_stmt_exec(ins, 1, &tenant_id, 2, ap, 2, tp, 2, ip,
+                                 1, &server_id, 2, hp, 2, payload_p,
                                  1, &user_id, 1, &required, 1, &expires) == 0) {
             approval_id = (int)mysql_stmt_insert_id(ins);
         }

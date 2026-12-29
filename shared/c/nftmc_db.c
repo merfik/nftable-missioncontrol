@@ -185,15 +185,15 @@ static int bind_param(MYSQL_BIND *bind, my_bool *nulls, int idx, va_list *args) 
             bind[idx].buffer_type = MYSQL_TYPE_LONG;
             bind[idx].buffer = val;
             break; }
-        case 2: { // string
-            char **val = va_arg(*args, char**);
-            if (val == NULL || *val == NULL) {
+        case 2: { // string (callers pass the char* directly, never &array)
+            char *val = va_arg(*args, char*);
+            if (val == NULL) {
                 bind[idx].buffer_type = MYSQL_TYPE_NULL;
                 nulls[idx] = 1;
             } else {
                 bind[idx].buffer_type = MYSQL_TYPE_STRING;
-                bind[idx].buffer = *val;
-                bind[idx].buffer_length = (unsigned long)strlen(*val);
+                bind[idx].buffer = val;
+                bind[idx].buffer_length = (unsigned long)strlen(val);
             }
             break; }
         case 3: { // long long

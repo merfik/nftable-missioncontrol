@@ -99,8 +99,8 @@ static int handle_servers_create(http_request_t *req, http_response_t *res, void
     if (!stmt) { db_pool_release(pool, conn); return http_response_text(res, 500, "DB prepare failed"); }
     char *name_p = (char *)name, *endpoint_p = (char *)endpoint;
     char *fp_p = (char *)fingerprint, *role_p = (char *)role;
-    int rc = db_stmt_exec(stmt, 1, &tid, 2, &name_p, 2, &endpoint_p,
-                          2, &fp_p, 2, &role_p, 1, &priority,
+    int rc = db_stmt_exec(stmt, 1, &tid, 2, name_p, 2, endpoint_p,
+                          2, &fp_p, 2, role_p, 1, &priority,
                           1, &enabled, 1, &tls_verify);
     long long id = rc == 0 ? (long long)mysql_stmt_insert_id(stmt) : -1;
     db_stmt_close(stmt);
@@ -204,7 +204,7 @@ static int handle_servers_update(http_request_t *req, http_response_t *res, void
     if (!stmt) { db_pool_release(pool, conn); return http_response_text(res, 500, "DB prepare failed"); }
     char *name_p = (char *)name, *endpoint_p = (char *)endpoint;
     char *fp_p = (char *)fingerprint, *role_p = (char *)role;
-    int rc = db_stmt_exec(stmt, 2, &name_p, 2, &endpoint_p, 2, &fp_p, 2, &role_p,
+    int rc = db_stmt_exec(stmt, 2, name_p, 2, endpoint_p, 2, fp_p, 2, role_p,
                           1, &priority, 1, &enabled, 1, &tls_verify, 1, &id, 1, &tid);
     db_stmt_close(stmt);
     if (rc == 0 && strcmp(role, "primary") == 0) {
@@ -262,7 +262,7 @@ static int handle_servers_test(http_request_t *req, http_response_t *res, void *
                      (rc == 0 && status == 200) ? "online" : (status > 0 ? "degraded" : "offline"));
             char *sp = status_s;
             char *ep = err;
-            db_stmt_exec(stmt, 2, &sp, 2, &sp, 2, &ep, 1, &latency, 1, &id, 1, &tid);
+            db_stmt_exec(stmt, 2, sp, 2, sp, 2, ep, 1, &latency, 1, &id, 1, &tid);
             db_stmt_close(stmt);
         }
         db_pool_release(pool, conn);

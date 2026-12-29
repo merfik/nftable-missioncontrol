@@ -74,12 +74,12 @@ static int handle_templates_create(http_request_t *req, http_response_t *res, vo
             "VALUES (?,?,?,?,1,?)");
         char *np = (char *)name, *kp = (char *)kind, *dp = (char *)desc;
         char *checksum_p = checksum;
-        if (stmt && db_stmt_exec(stmt, 1, &tid, 2, &np, 2, &kp, 2, &dp, 1, &uid) == 0) {
+        if (stmt && db_stmt_exec(stmt, 1, &tid, 2, np, 2, kp, 2, dp, 1, &uid) == 0) {
             id = (int)mysql_stmt_insert_id(stmt);
             MYSQL_STMT *ver = db_prepare(conn,
                 "INSERT INTO policy_template_versions (template_id,version,payload,checksum,created_by) "
                 "VALUES (?,1,?,?,?)");
-            if (ver && db_stmt_exec(ver, 1, &id, 2, &payload_str, 2, &checksum_p, 1, &uid) == 0) ok = 1;
+            if (ver && db_stmt_exec(ver, 1, &id, 2, payload_str, 2, checksum_p, 1, &uid) == 0) ok = 1;
             if (ver) db_stmt_close(ver);
         }
         if (stmt) db_stmt_close(stmt);
@@ -154,7 +154,7 @@ static int handle_templates_update(http_request_t *req, http_response_t *res, vo
     MYSQL_STMT *stmt = db_prepare(conn,
         "UPDATE policy_templates SET name=?,description=? WHERE id=? AND tenant_id=?");
     char *np = (char *)name, *dp = (char *)desc;
-    int rc = stmt ? db_stmt_exec(stmt, 2, &np, 2, &dp, 1, &id, 1, &tid) : -1;
+    int rc = stmt ? db_stmt_exec(stmt, 2, np, 2, dp, 1, &id, 1, &tid) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) return http_response_text(res, 409, "Update failed (duplicate name?)");
@@ -229,7 +229,7 @@ static int handle_template_versions_create(http_request_t *req, http_response_t 
             "INSERT INTO policy_template_versions (template_id,version,payload,checksum,created_by) "
             "VALUES (?,?,?,?,?)");
         char *checksum_p = checksum;
-        if (ver && db_stmt_exec(ver, 1, &id, 1, &new_version, 2, &payload_str,
+        if (ver && db_stmt_exec(ver, 1, &id, 1, &new_version, 2, payload_str,
                                 2, &checksum_p, 1, &uid) == 0) {
             MYSQL_STMT *upd = db_prepare(conn,
                 "UPDATE policy_templates SET current_version=? WHERE id=? AND tenant_id=?");

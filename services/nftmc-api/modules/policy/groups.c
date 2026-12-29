@@ -63,7 +63,7 @@ static int handle_groups_create(http_request_t *req, http_response_t *res, void 
     MYSQL_STMT *stmt = db_prepare(conn,
         "INSERT INTO server_groups (tenant_id,name,description) VALUES (?,?,?)");
     char *np = (char *)name, *dp = (char *)desc;
-    int rc = stmt ? db_stmt_exec(stmt, 1, &tid, 2, &np, 2, &dp) : -1;
+    int rc = stmt ? db_stmt_exec(stmt, 1, &tid, 2, np, 2, dp) : -1;
     long long id = (rc == 0) ? (long long)mysql_stmt_insert_id(stmt) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
@@ -124,7 +124,7 @@ static int handle_groups_update(http_request_t *req, http_response_t *res, void 
     MYSQL_STMT *stmt = db_prepare(conn,
         "UPDATE server_groups SET name=?,description=? WHERE id=? AND tenant_id=?");
     char *np = (char *)name, *dp = (char *)desc;
-    int rc = stmt ? db_stmt_exec(stmt, 2, &np, 2, &dp, 1, &id, 1, &tid) : -1;
+    int rc = stmt ? db_stmt_exec(stmt, 2, np, 2, dp, 1, &id, 1, &tid) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) return http_response_text(res, 409, "Update failed (duplicate name?)");
@@ -241,7 +241,7 @@ static int handle_tags_create(http_request_t *req, http_response_t *res, void *u
     MYSQL_STMT *stmt = db_prepare(conn,
         "INSERT INTO tags (tenant_id,name,color) VALUES (?,?,?)");
     char *np = (char *)name, *cp = (char *)color;
-    int rc = stmt ? db_stmt_exec(stmt, 1, &tid, 2, &np, 2, &cp) : -1;
+    int rc = stmt ? db_stmt_exec(stmt, 1, &tid, 2, np, 2, cp) : -1;
     long long id = rc == 0 ? (long long)mysql_stmt_insert_id(stmt) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
@@ -279,7 +279,7 @@ static int handle_tags_update(http_request_t *req, http_response_t *res, void *u
     MYSQL_STMT *stmt = db_prepare(conn,
         "UPDATE tags SET name=?,color=? WHERE id=? AND tenant_id=?");
     char *np = (char *)name, *cp = (char *)color;
-    int rc = stmt ? db_stmt_exec(stmt, 2, &np, 2, &cp, 1, &id, 1, &tid) : -1;
+    int rc = stmt ? db_stmt_exec(stmt, 2, np, 2, cp, 1, &id, 1, &tid) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) return http_response_text(res, 409, "Update failed (duplicate name?)");

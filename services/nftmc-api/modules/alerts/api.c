@@ -97,7 +97,7 @@ static int handle_events_list(http_request_t *req, http_response_t *res, void *u
         snprintf(sql, sizeof(sql), "%s AND e.state=? ORDER BY e.id DESC LIMIT 200", base);
         stmt = db_prepare(conn, sql);
         char *sp = (char *)state;
-        rc = stmt ? db_stmt_query(stmt, &rows, 1, &tid, 2, &sp) : -1;
+        rc = stmt ? db_stmt_query(stmt, &rows, 1, &tid, 2, sp) : -1;
     } else {
         snprintf(sql, sizeof(sql), "%s ORDER BY e.id DESC LIMIT 200", base);
         stmt = db_prepare(conn, sql);
@@ -260,7 +260,7 @@ static int handle_channels_create(http_request_t *req, http_response_t *res, voi
     MYSQL_STMT *stmt = db_prepare(conn,
         "INSERT INTO alert_channels (tenant_id,name,kind,target,enabled) VALUES (?,?,?,?,?)");
     char *np = (char *)name, *kp = (char *)kind, *tp = (char *)target;
-    int rc = stmt ? db_stmt_exec(stmt, 1, &tid, 2, &np, 2, &kp, 2, &tp, 1, &enabled) : -1;
+    int rc = stmt ? db_stmt_exec(stmt, 1, &tid, 2, np, 2, kp, 2, tp, 1, &enabled) : -1;
     long long id = rc == 0 ? (long long)mysql_stmt_insert_id(stmt) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
@@ -304,7 +304,7 @@ static int handle_channels_update(http_request_t *req, http_response_t *res, voi
     MYSQL_STMT *stmt = db_prepare(conn,
         "UPDATE alert_channels SET name=?,kind=?,target=?,enabled=? WHERE id=? AND tenant_id=?");
     char *np = name, *kp = kind, *tp = target;
-    int rc = stmt ? db_stmt_exec(stmt, 2, &np, 2, &kp, 2, &tp, 1, &enabled, 1, &id, 1, &tid) : -1;
+    int rc = stmt ? db_stmt_exec(stmt, 2, np, 2, kp, 2, tp, 1, &enabled, 1, &id, 1, &tid) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) return http_response_text(res, 409, "Update failed (duplicate name?)");
@@ -423,10 +423,10 @@ static int handle_rules_create(http_request_t *req, http_response_t *res, void *
     int rc = -1;
     if (stmt) {
         if (channel_null)
-            rc = db_stmt_exec(stmt, 1, &tid, 2, &event_type, 2, &severity, 0,
+            rc = db_stmt_exec(stmt, 1, &tid, 2, event_type, 2, severity, 0,
                               1, &min_interval, 1, &enabled);
         else
-            rc = db_stmt_exec(stmt, 1, &tid, 2, &event_type, 2, &severity, 1, &channel_id,
+            rc = db_stmt_exec(stmt, 1, &tid, 2, event_type, 2, severity, 1, &channel_id,
                               1, &min_interval, 1, &enabled);
     }
     long long id = rc == 0 ? (long long)mysql_stmt_insert_id(stmt) : -1;
@@ -457,10 +457,10 @@ static int handle_rules_update(http_request_t *req, http_response_t *res, void *
     int rc = -1;
     if (stmt) {
         if (channel_null)
-            rc = db_stmt_exec(stmt, 2, &event_type, 2, &severity, 0,
+            rc = db_stmt_exec(stmt, 2, event_type, 2, severity, 0,
                               1, &min_interval, 1, &enabled, 1, &id, 1, &tid);
         else
-            rc = db_stmt_exec(stmt, 2, &event_type, 2, &severity, 1, &channel_id,
+            rc = db_stmt_exec(stmt, 2, event_type, 2, severity, 1, &channel_id,
                               1, &min_interval, 1, &enabled, 1, &id, 1, &tid);
     }
     my_ulonglong affected = stmt ? mysql_stmt_affected_rows(stmt) : 0;
@@ -506,7 +506,7 @@ static int handle_baseline_set(http_request_t *req, http_response_t *res, void *
     MYSQL_STMT *stmt = db_prepare(conn,
         "UPDATE servers SET config_checksum=? WHERE id=? AND tenant_id=?");
     char *sp = sum;
-    int rc = stmt ? db_stmt_exec(stmt, 2, &sp, 1, &id, 1, &tid) : -1;
+    int rc = stmt ? db_stmt_exec(stmt, 2, sp, 1, &id, 1, &tid) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) return http_response_text(res, 500, "Update failed");

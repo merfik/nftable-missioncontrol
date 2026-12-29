@@ -70,7 +70,7 @@ static int handle_approvals_list(http_request_t *req, http_response_t *res, void
         snprintf(sql, sizeof(sql), "%s AND a.status=? ORDER BY a.id DESC LIMIT 100", base);
         stmt = db_prepare(conn, sql);
         char *sp = (char *)status;
-        rc = stmt ? db_stmt_query(stmt, &rows, 1, &tenant_id, 2, &sp) : -1;
+        rc = stmt ? db_stmt_query(stmt, &rows, 1, &tenant_id, 2, sp) : -1;
     } else {
         char sql[1024];
         snprintf(sql, sizeof(sql), "%s ORDER BY a.id DESC LIMIT 100", base);
@@ -242,7 +242,7 @@ static int decide(http_request_t *req, http_response_t *res, db_pool_t *pool, in
 
     MYSQL_STMT *vote = db_prepare(conn,
         "INSERT INTO approval_votes (request_id,user_id,vote,comment) VALUES (?,?,?,?)");
-    int vrc = vote ? db_stmt_exec(vote, 1, &id, 1, &user_id, 2, &vp, 2, &cp) : -1;
+    int vrc = vote ? db_stmt_exec(vote, 1, &id, 1, &user_id, 2, vp, 2, cp) : -1;
     if (vote) db_stmt_close(vote);
     if (vrc != 0) {
         db_rollback(conn);
@@ -270,7 +270,7 @@ static int decide(http_request_t *req, http_response_t *res, db_pool_t *pool, in
         char *sp = (char *)new_status;
         unsigned long long affected = 0;
         if (upd) {
-            db_stmt_exec(upd, 2, &sp, 1, &user_id, 2, &cp, 1, &id);
+            db_stmt_exec(upd, 2, sp, 1, &user_id, 2, cp, 1, &id);
             affected = mysql_stmt_affected_rows(upd);
             db_stmt_close(upd);
         }
@@ -376,8 +376,8 @@ static int handle_policies_create(http_request_t *req, http_response_t *res, voi
     MYSQL_STMT *stmt = db_prepare(conn,
         "INSERT INTO approval_policies (tenant_id,action,scope_type,scope_id,"
         "required_approvals,approver_role,expires_minutes,enabled) VALUES (?,?,?,?,?,?,?,?)");
-    int rc = stmt ? db_stmt_exec(stmt, 1, &tenant_id, 2, &action, 2, &scope_type,
-                                 1, &scope_id, 1, &required, 2, &approver_role,
+    int rc = stmt ? db_stmt_exec(stmt, 1, &tenant_id, 2, action, 2, scope_type,
+                                 1, &scope_id, 1, &required, 2, approver_role,
                                  1, &expires, 1, &enabled) : -1;
     long long id = rc == 0 ? (long long)mysql_stmt_insert_id(stmt) : -1;
     if (stmt) db_stmt_close(stmt);
@@ -405,8 +405,8 @@ static int handle_policies_update(http_request_t *req, http_response_t *res, voi
         "UPDATE approval_policies SET action=?,scope_type=?,scope_id=?,"
         "required_approvals=?,approver_role=?,expires_minutes=?,enabled=? "
         "WHERE id=? AND tenant_id=?");
-    int rc = stmt ? db_stmt_exec(stmt, 2, &action, 2, &scope_type, 1, &scope_id,
-                                 1, &required, 2, &approver_role, 1, &expires,
+    int rc = stmt ? db_stmt_exec(stmt, 2, action, 2, scope_type, 1, &scope_id,
+                                 1, &required, 2, approver_role, 1, &expires,
                                  1, &enabled, 1, &id, 1, &tenant_id) : -1;
     my_ulonglong affected = stmt ? mysql_stmt_affected_rows(stmt) : 0;
     if (stmt) db_stmt_close(stmt);

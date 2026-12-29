@@ -244,7 +244,7 @@ static void persist_render_error(db_pool_t *pool, int rule_id, const char *msg) 
     MYSQL_STMT *stmt = db_prepare(conn, "UPDATE nft_rules SET render_error=? WHERE id=?");
     if (stmt) {
         const char *value = msg;
-        db_stmt_exec(stmt, 2, &value, 1, &rule_id);
+        db_stmt_exec(stmt, 2, value, 1, &rule_id);
         db_stmt_close(stmt);
     }
     db_pool_release(pool, conn);
@@ -256,7 +256,7 @@ static void persist_set_render_error(db_pool_t *pool, int set_id, const char *ms
     MYSQL_STMT *stmt = db_prepare(conn, "UPDATE nft_sets SET render_error=? WHERE id=?");
     if (stmt) {
         const char *value = msg;
-        db_stmt_exec(stmt, 2, &value, 1, &set_id);
+        db_stmt_exec(stmt, 2, value, 1, &set_id);
         db_stmt_close(stmt);
     }
     db_pool_release(pool, conn);
@@ -944,10 +944,10 @@ int nft_apply_history_record(db_pool_t *pool, int tenant_id, int user_id,
     int rc = -1;
     if (stmt) {
         if (user_id > 0)
-            rc = db_stmt_exec(stmt, 1, &tenant_id, 2, &snapshot, 2, &checksum_p,
+            rc = db_stmt_exec(stmt, 1, &tenant_id, 2, snapshot, 2, checksum_p,
                               1, &user_id);
         else
-            rc = db_stmt_exec(stmt, 1, &tenant_id, 2, &snapshot, 2, &checksum_p, 0);
+            rc = db_stmt_exec(stmt, 1, &tenant_id, 2, snapshot, 2, checksum_p, 0);
         if (rc == 0) *history_id = (long long)mysql_stmt_insert_id(stmt);
         db_stmt_close(stmt);
     }

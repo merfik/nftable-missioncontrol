@@ -117,7 +117,7 @@ static int emit_event(db_pool_t *pool, int tenant_id, const char *event_type,
     long long id = 0;
     int was_resolved = 0;
     int should_notify = 0;
-    if (find && db_stmt_query_single(find, &row, 1, &tenant_id, 2, &kp) == 0 &&
+    if (find && db_stmt_query_single(find, &row, 1, &tenant_id, 2, kp) == 0 &&
         row && row->type == JSON_OBJECT) {
         id = atoll(json_get_string(row, "id", "0"));
         was_resolved = strcmp(json_get_string(row, "state", ""), "resolved") == 0;
@@ -136,7 +136,7 @@ static int emit_event(db_pool_t *pool, int tenant_id, const char *event_type,
                 "UPDATE alert_events SET severity=?,message=?,details=?,last_seen=NOW() "
                 "WHERE id=?");
         if (upd) {
-            db_stmt_exec(upd, 2, &sp, 2, &mp, 2, &details_str, 3, &id);
+            db_stmt_exec(upd, 2, sp, 2, mp, 2, details_str, 3, &id);
             db_stmt_close(upd);
         }
         if (was_resolved) should_notify = 1;
@@ -146,11 +146,11 @@ static int emit_event(db_pool_t *pool, int tenant_id, const char *event_type,
             "dedupe_key,message,details,state) VALUES (?,?,?,?,?,?,?,'open')");
         if (ins) {
             if (server_id <= 0)
-                db_stmt_exec(ins, 1, &tenant_id, 2, &ep, 2, &sp, 0,
-                             2, &kp, 2, &mp, 2, &details_str);
+                db_stmt_exec(ins, 1, &tenant_id, 2, ep, 2, sp, 0,
+                             2, &kp, 2, mp, 2, details_str);
             else
-                db_stmt_exec(ins, 1, &tenant_id, 2, &ep, 2, &sp, 1, &server_id,
-                             2, &kp, 2, &mp, 2, &details_str);
+                db_stmt_exec(ins, 1, &tenant_id, 2, ep, 2, sp, 1, &server_id,
+                             2, &kp, 2, mp, 2, details_str);
             id = (long long)mysql_stmt_insert_id(ins);
             db_stmt_close(ins);
             should_notify = 1;
@@ -171,7 +171,7 @@ static void resolve_event(db_pool_t *pool, int tenant_id, const char *dedupe_key
         "WHERE tenant_id=? AND dedupe_key=? AND state<>'resolved'");
     char *kp = (char *)dedupe_key;
     if (stmt) {
-        db_stmt_exec(stmt, 1, &tenant_id, 2, &kp);
+        db_stmt_exec(stmt, 1, &tenant_id, 2, kp);
         db_stmt_close(stmt);
     }
     db_pool_release(pool, conn);
@@ -349,7 +349,7 @@ static void deliver_event(long long id) {
         "WHERE r.tenant_id=? AND r.event_type=? AND r.enabled=1");
     char *ep = event_type;
     json_value_t *rows = NULL;
-    rc = rules ? db_stmt_query(rules, &rows, 1, &tenant_id, 2, &ep) : -1;
+    rc = rules ? db_stmt_query(rules, &rows, 1, &tenant_id, 2, ep) : -1;
     if (rules) db_stmt_close(rules);
     db_pool_release(pool, conn);
 
@@ -392,7 +392,7 @@ static void deliver_event(long long id) {
             "UPDATE alert_events SET notified_at=NOW(),notify_error=? WHERE id=?");
         char *lp = last_err[0] ? last_err : NULL;
         if (upd) {
-            db_stmt_exec(upd, 2, &lp, 3, &id);
+            db_stmt_exec(upd, 2, lp, 3, &id);
             db_stmt_close(upd);
         }
         db_pool_release(pool, conn);

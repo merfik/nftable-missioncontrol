@@ -249,10 +249,10 @@ static void audit_write(db_pool_t *pool, int tenant_id, int user_id,
     const char *diff_p = diff_str;
     char *created_p = created, *prev_p = prev_hash;
     int rc = (user_id > 0)
-        ? db_stmt_exec(stmt, 1, &tenant_id, 1, &user_id, 2, &a, 2, &tt, 2, &ti,
-                       2, &ipv, 2, &diff_p, 2, &created_p, 2, &prev_p)
-        : db_stmt_exec(stmt, 1, &tenant_id, 0, 2, &a, 2, &tt, 2, &ti,
-                       2, &ipv, 2, &diff_p, 2, &created_p, 2, &prev_p);
+        ? db_stmt_exec(stmt, 1, &tenant_id, 1, &user_id, 2, a, 2, tt, 2, ti,
+                       2, &ipv, 2, diff_p, 2, created_p, 2, prev_p)
+        : db_stmt_exec(stmt, 1, &tenant_id, 0, 2, a, 2, tt, 2, ti,
+                       2, &ipv, 2, diff_p, 2, created_p, 2, prev_p);
     long long new_id = (rc == 0) ? (long long)mysql_stmt_insert_id(stmt) : 0;
     db_stmt_close(stmt);
     if (rc != 0) {
@@ -273,7 +273,7 @@ static void audit_write(db_pool_t *pool, int tenant_id, int user_id,
         "UPDATE audit_log SET row_hash=? WHERE id=?");
     if (upd) {
         char *rh = row_hash;
-        if (db_stmt_exec(upd, 2, &rh, 3, &new_id) != 0) {
+        if (db_stmt_exec(upd, 2, rh, 3, &new_id) != 0) {
             syslog(LOG_ERR, "audit: row_hash UPDATE failed for id %lld (%s); "
                             "chain will need --audit-backfill",
                    new_id, mysql_stmt_error(upd));
@@ -392,7 +392,7 @@ int audit_backfill(db_pool_t *pool, char *err, size_t errcap) {
             "UPDATE audit_log SET prev_hash=?, row_hash=? WHERE id=?");
         if (upd) {
             char *ph = prev_hash, *rh = row_hash;
-            if (db_stmt_exec(upd, 2, &ph, 2, &rh, 3, &id) == 0) chained++;
+            if (db_stmt_exec(upd, 2, ph, 2, rh, 3, &id) == 0) chained++;
             db_stmt_close(upd);
         }
         snprintf(prev_hash, sizeof(prev_hash), "%s", row_hash);

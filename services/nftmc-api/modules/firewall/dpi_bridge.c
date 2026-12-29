@@ -213,7 +213,7 @@ static long ensure_system_set(int v6, char *family_out, size_t fam_cap,
     int table_id = -1;
     char family[8] = "";
     if (stmt) {
-        if (db_stmt_query_single(stmt, &row, 2, &g_bridge.quarantine_table) == 0 &&
+        if (db_stmt_query_single(stmt, &row, 2, g_bridge.quarantine_table) == 0 &&
             row && row->type == JSON_OBJECT) {
             table_id = atoi(json_get_string(row, "id", "-1"));
             snprintf(family, sizeof(family), "%s",
@@ -238,7 +238,7 @@ static long ensure_system_set(int v6, char *family_out, size_t fam_cap,
     stmt = db_prepare(conn,
         "SELECT id,system_owned FROM nft_sets WHERE table_id=? AND name=?");
     if (stmt) {
-        if (db_stmt_query_single(stmt, &row, 1, &table_id, 2, &set_name) == 0 &&
+        if (db_stmt_query_single(stmt, &row, 1, &table_id, 2, set_name) == 0 &&
             row && row->type == JSON_OBJECT) {
             set_id = atoi(json_get_string(row, "id", "-1"));
             const char *so = json_get_string(row, "system_owned", "");
@@ -259,7 +259,7 @@ static long ensure_system_set(int v6, char *family_out, size_t fam_cap,
             "system_owned,revision) VALUES (?,?,?,'timeout',?,'nftmc-dpi',1)");
         if (stmt) {
             long to = g_bridge.quarantine_timeout;
-            if (db_stmt_exec(stmt, 1, &table_id, 2, &set_name, 2, &type,
+            if (db_stmt_exec(stmt, 1, &table_id, 2, set_name, 2, type,
                              1, &to) == 0)
                 set_id = (long)mysql_stmt_insert_id(stmt);
             db_stmt_close(stmt);
@@ -280,7 +280,7 @@ static int insert_element(long set_id, const char *ip, long timeout) {
         "timeout_secs=VALUES(timeout_secs), created_at=CURRENT_TIMESTAMP");
     int rc = -1;
     if (stmt) {
-        rc = db_stmt_exec(stmt, 1, &set_id, 2, &ip, 1, &timeout);
+        rc = db_stmt_exec(stmt, 1, &set_id, 2, ip, 1, &timeout);
         db_stmt_close(stmt);
     }
     db_pool_release(g_bridge.pool, conn);

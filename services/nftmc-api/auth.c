@@ -82,9 +82,8 @@ int auth_verify_token(db_pool_t *pool, const char *token, json_value_t **session
         "FROM sessions s JOIN users u ON u.id=s.user_id "
         "WHERE s.id=? AND s.expires_at > NOW()");
     json_value_t *result = NULL;
-    /* bind_param expects char**; use a char* so &tok is char** (not char(*)[N]). */
     char *tok = token_hash;
-    int rc = stmt ? db_stmt_query_single(stmt, &result, 2, &tok) : -1;
+    int rc = stmt ? db_stmt_query_single(stmt, &result, 2, tok) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc == 0 && result && result->type != JSON_NULL) {
@@ -108,7 +107,7 @@ int auth_create_session(db_pool_t *pool, int user_id, int tenant_id, const char 
     int ret = -1;
     if (stmt) {
         const char *tok = token_hash;
-        ret = db_stmt_exec(stmt, 2, &tok, 1, &user_id, 1, &tenant_id, 1, &ttl_hours);
+        ret = db_stmt_exec(stmt, 2, tok, 1, &user_id, 1, &tenant_id, 1, &ttl_hours);
         db_stmt_close(stmt);
     }
     db_pool_release(pool, conn);
@@ -124,7 +123,7 @@ void auth_delete_session(db_pool_t *pool, const char *token) {
     MYSQL_STMT *stmt = db_prepare(conn, "DELETE FROM sessions WHERE id=?");
     if (stmt) {
         char *tok = token_hash;
-        db_stmt_exec(stmt, 2, &tok);
+        db_stmt_exec(stmt, 2, tok);
         db_stmt_close(stmt);
     }
     db_pool_release(pool, conn);
@@ -141,7 +140,7 @@ int auth_login(db_pool_t *pool, const char *username, const char *password,
         "SELECT id, tenant_id, username, password_hash, role, totp_secret, totp_enabled, totp_last_used "
         "FROM users WHERE username=? LIMIT 1");
     json_value_t *row = NULL;
-    int rc = stmt ? db_stmt_query_single(stmt, &row, 2, &username) : -1;
+    int rc = stmt ? db_stmt_query_single(stmt, &row, 2, username) : -1;
     if (stmt) db_stmt_close(stmt);
     if (rc != 0 || !row || row->type == JSON_NULL) {
         json_free(row);
@@ -214,8 +213,8 @@ int auth_login(db_pool_t *pool, const char *username, const char *password,
             const char *tok = token_hash;
             const char *ip_val = (ip && *ip) ? ip : NULL;
             const char *ua_val = (user_agent && *user_agent) ? user_agent : NULL;
-            if (db_stmt_exec(ins, 2, &tok, 1, &user_id, 1, &tenant_id,
-                             2, &ip_val, 2, &ua_val, 1, &ttl) == 0) {
+            if (db_stmt_exec(ins, 2, tok, 1, &user_id, 1, &tenant_id,
+                             2, &ip_val, 2, ua_val, 1, &ttl) == 0) {
                 result = json_object();
                 json_object_set(result, "token", json_string(token));
                 json_object_set(result, "user_id", json_number(user_id));
@@ -259,7 +258,7 @@ int auth_verify_client_cert(db_pool_t *pool, const char *fingerprint, json_value
         "FROM client_certs cc JOIN users u ON u.id=cc.user_id "
         "WHERE cc.fingerprint=? AND cc.revoked=0");
     json_value_t *result = NULL;
-    int rc = stmt ? db_stmt_query_single(stmt, &result, 2, &fingerprint) : -1;
+    int rc = stmt ? db_stmt_query_single(stmt, &result, 2, fingerprint) : -1;
     if (stmt) db_stmt_close(stmt);
     if (rc == 0 && result && result->type == JSON_OBJECT) {
         MYSQL_STMT *upd = db_prepare(conn, "UPDATE client_certs SET last_seen=NOW() WHERE id=?");
@@ -531,10 +530,10 @@ int handle_auth_session_revoke(http_request_t *req, http_response_t *res, void *
     int rc = -1;
     if (strcmp(role, "admin") == 0) {
         stmt = db_prepare(conn, "DELETE FROM sessions WHERE id=?");
-        if (stmt) rc = db_stmt_exec(stmt, 2, &target);
+        if (stmt) rc = db_stmt_exec(stmt, 2, target);
     } else {
         stmt = db_prepare(conn, "DELETE FROM sessions WHERE id=? AND user_id=?");
-        if (stmt) rc = db_stmt_exec(stmt, 2, &target, 1, &user_id);
+        if (stmt) rc = db_stmt_exec(stmt, 2, target, 1, &user_id);
     }
     my_ulonglong affected = stmt ? mysql_stmt_affected_rows(stmt) : 0;
     if (stmt) db_stmt_close(stmt);
@@ -614,7 +613,7 @@ int handle_auth_mfa_setup(http_request_t *req, http_response_t *res, void *ud) {
     }
     MYSQL_STMT *stmt = db_prepare(conn, "UPDATE users SET totp_secret=?, totp_enabled=0 WHERE id=?");
     char *secret_val = secret;
-    int rc = stmt ? db_stmt_exec(stmt, 2, &secret_val, 1, &user_id) : -1;
+    int rc = stmt ? db_stmt_exec(stmt, 2, secret_val, 1, &user_id) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) return http_response_text(res, 500, "DB update failed");

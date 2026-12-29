@@ -363,7 +363,7 @@ static int find_or_create_table(MYSQL *conn, int tenant_id, const char *family,
         "SELECT id FROM nft_tables WHERE tenant_id=? AND family=? AND name=?");
     json_value_t *row = NULL;
     int id = 0;
-    if (sel && db_stmt_query_single(sel, &row, 1, &tenant_id, 2, &family, 2, &name) == 0 &&
+    if (sel && db_stmt_query_single(sel, &row, 1, &tenant_id, 2, family, 2, name) == 0 &&
         row && row->type == JSON_OBJECT) {
         id = atoi(json_get_string(row, "id", "0"));
     }
@@ -373,7 +373,7 @@ static int find_or_create_table(MYSQL *conn, int tenant_id, const char *family,
     if (id == 0) {
         MYSQL_STMT *ins = db_prepare(conn,
             "INSERT INTO nft_tables (tenant_id,family,name) VALUES (?,?,?)");
-        if (ins && db_stmt_exec(ins, 1, &tenant_id, 2, &family, 2, &name) == 0) {
+        if (ins && db_stmt_exec(ins, 1, &tenant_id, 2, family, 2, name) == 0) {
             id = (int)mysql_stmt_insert_id(ins);
         }
         if (ins) db_stmt_close(ins);
@@ -392,7 +392,7 @@ static int upsert_chain(MYSQL *conn, int table_id, json_value_t *chain, int *out
     MYSQL_STMT *sel = db_prepare(conn, "SELECT id FROM nft_chains WHERE table_id=? AND name=?");
     json_value_t *row = NULL;
     int id = 0;
-    if (sel && db_stmt_query_single(sel, &row, 1, &table_id, 2, &name) == 0 &&
+    if (sel && db_stmt_query_single(sel, &row, 1, &table_id, 2, name) == 0 &&
         row && row->type == JSON_OBJECT) {
         id = atoi(json_get_string(row, "id", "0"));
     }
@@ -403,14 +403,14 @@ static int upsert_chain(MYSQL *conn, int table_id, json_value_t *chain, int *out
         MYSQL_STMT *upd = db_prepare(conn,
             "UPDATE nft_chains SET type=?,hook=?,priority=?,policy=? WHERE id=?");
         if (upd) {
-            if (db_stmt_exec(upd, 2, &type, 2, &hook, 1, &priority, 2, &policy, 1, &id) != 0) id = 0;
+            if (db_stmt_exec(upd, 2, type, 2, hook, 1, &priority, 2, policy, 1, &id) != 0) id = 0;
             db_stmt_close(upd);
         }
     } else {
         MYSQL_STMT *ins = db_prepare(conn,
             "INSERT INTO nft_chains (table_id,name,type,hook,priority,policy) VALUES (?,?,?,?,?,?)");
-        if (ins && db_stmt_exec(ins, 1, &table_id, 2, &name, 2, &type,
-                                2, &hook, 1, &priority, 2, &policy) == 0) {
+        if (ins && db_stmt_exec(ins, 1, &table_id, 2, name, 2, type,
+                                2, &hook, 1, &priority, 2, policy) == 0) {
             id = (int)mysql_stmt_insert_id(ins);
         }
         if (ins) db_stmt_close(ins);
@@ -434,8 +434,8 @@ static int import_rules(MYSQL *conn, int chain_id, json_value_t *rules, int *cou
             "INSERT INTO nft_rules (chain_id,index_in_chain,expr,expr_raw,expr_version,comment) "
             "VALUES (?,?,?,?,1,?)");
         int rc = -1;
-        if (ins) rc = db_stmt_exec(ins, 1, &chain_id, 1, &index, 2, &expr_text,
-                                   2, &eraw, 2, &comment);
+        if (ins) rc = db_stmt_exec(ins, 1, &chain_id, 1, &index, 2, expr_text,
+                                   2, &eraw, 2, comment);
         if (ins) db_stmt_close(ins);
         free(expr_text);
         if (rc != 0) return -1;
@@ -482,10 +482,10 @@ int transfer_store_set_revision(MYSQL *conn, int set_id, int revision,
     int rrc = -1;
     if (rins) {
         if (created_by > 0)
-            rrc = db_stmt_exec(rins, 1, &set_id, 1, &revision, 2, &snap_text,
+            rrc = db_stmt_exec(rins, 1, &set_id, 1, &revision, 2, snap_text,
                                2, &checksum_p, 1, &created_by);
         else
-            rrc = db_stmt_exec(rins, 1, &set_id, 1, &revision, 2, &snap_text,
+            rrc = db_stmt_exec(rins, 1, &set_id, 1, &revision, 2, snap_text,
                                2, &checksum_p, 0);
         db_stmt_close(rins);
     }
@@ -530,7 +530,7 @@ static int import_sets(MYSQL *conn, int table_id, json_value_t *sets,
             "SELECT id,revision FROM nft_sets WHERE table_id=? AND name=?");
         json_value_t *row = NULL;
         int set_id = 0, rev = 0;
-        if (sel && db_stmt_query_single(sel, &row, 1, &table_id, 2, &name) == 0 &&
+        if (sel && db_stmt_query_single(sel, &row, 1, &table_id, 2, name) == 0 &&
             row && row->type == JSON_OBJECT) {
             set_id = atoi(json_get_string(row, "id", "0"));
             rev = atoi(json_get_string(row, "revision", "1"));
@@ -547,10 +547,10 @@ static int import_sets(MYSQL *conn, int table_id, json_value_t *sets,
             int rc = -1;
             if (upd) {
                 if (timeout > 0)
-                    rc = db_stmt_exec(upd, 2, &type, 2, &flags_p, 1, &timeout,
+                    rc = db_stmt_exec(upd, 2, type, 2, flags_p, 1, &timeout,
                                       1, &new_rev, 1, &set_id);
                 else
-                    rc = db_stmt_exec(upd, 2, &type, 2, &flags_p, 0,
+                    rc = db_stmt_exec(upd, 2, type, 2, flags_p, 0,
                                       1, &new_rev, 1, &set_id);
                 db_stmt_close(upd);
             }
@@ -567,10 +567,10 @@ static int import_sets(MYSQL *conn, int table_id, json_value_t *sets,
             int rc = -1;
             if (ins) {
                 if (timeout > 0)
-                    rc = db_stmt_exec(ins, 1, &table_id, 2, &name, 2, &type,
+                    rc = db_stmt_exec(ins, 1, &table_id, 2, name, 2, type,
                                       2, &flags_p, 1, &timeout, 1, &new_rev);
                 else
-                    rc = db_stmt_exec(ins, 1, &table_id, 2, &name, 2, &type,
+                    rc = db_stmt_exec(ins, 1, &table_id, 2, name, 2, type,
                                       2, &flags_p, 0, 1, &new_rev);
                 if (rc == 0) set_id = (int)mysql_stmt_insert_id(ins);
                 db_stmt_close(ins);
@@ -588,9 +588,9 @@ static int import_sets(MYSQL *conn, int table_id, json_value_t *sets,
             int erc = -1;
             if (eins) {
                 if (etimeout > 0)
-                    erc = db_stmt_exec(eins, 1, &set_id, 2, &value, 1, &etimeout);
+                    erc = db_stmt_exec(eins, 1, &set_id, 2, value, 1, &etimeout);
                 else
-                    erc = db_stmt_exec(eins, 1, &set_id, 2, &value, 0);
+                    erc = db_stmt_exec(eins, 1, &set_id, 2, value, 0);
                 db_stmt_close(eins);
             }
             if (erc != 0) { json_free(norm_elems); return -1; }

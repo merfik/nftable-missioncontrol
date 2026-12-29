@@ -157,12 +157,12 @@ static int record_revision(MYSQL *conn, int feed_id, int revision,
     char *error_p = (char *)(error ? error : "");
     int rc;
     if (created_by > 0) {
-        rc = db_stmt_exec(ins, 1, &feed_id, 1, &revision, 2, &status,
-                          1, &element_count, 2, &snapshot_p, 2, &checksum_p,
+        rc = db_stmt_exec(ins, 1, &feed_id, 1, &revision, 2, status,
+                          1, &element_count, 2, snapshot_p, 2, checksum_p,
                           2, &error_p, 1, &created_by);
     } else {
-        rc = db_stmt_exec(ins, 1, &feed_id, 1, &revision, 2, &status,
-                          1, &element_count, 2, &snapshot_p, 2, &checksum_p,
+        rc = db_stmt_exec(ins, 1, &feed_id, 1, &revision, 2, status,
+                          1, &element_count, 2, snapshot_p, 2, checksum_p,
                           2, &error_p, 0);
     }
     db_stmt_close(ins);
@@ -459,11 +459,11 @@ static int handle_feeds_create(http_request_t *req, http_response_t *res, void *
         char *p_family = family, *p_table = table, *p_trust = trust;
         char *p_auth_user = auth_user, *p_auth_pass = auth_pass;
         char *p_auth_header = auth_header;
-        rc = db_stmt_exec(ins, 1, &tid, 2, &p_name, 2, &p_kind, 2, &p_source,
-                          2, &p_set_type, 2, &p_set_name, 2, &p_family, 2, &p_table,
+        rc = db_stmt_exec(ins, 1, &tid, 2, p_name, 2, p_kind, 2, p_source,
+                          2, &p_set_type, 2, p_set_name, 2, p_family, 2, p_table,
                           2, &p_trust, 1, &enabled,
                           1, &refresh, 1, &timeout, 1, &max_elements,
-                          2, &p_auth_user, 2, &p_auth_pass, 2, &p_auth_header,
+                          2, &p_auth_user, 2, p_auth_pass, 2, p_auth_header,
                           1, &uid);
         if (rc == 0) new_id = (long long)mysql_stmt_insert_id(ins);
         else if (mysql_stmt_errno(ins) == 1062) dup = 1;
@@ -554,19 +554,19 @@ static int handle_feeds_update(http_request_t *req, http_response_t *res, void *
         char *p_auth_user = auth_user, *p_auth_pass = auth_pass;
         char *p_auth_header = auth_header;
         if (clear_pass) {
-            rc = db_stmt_exec(upd, 2, &p_name, 2, &p_kind, 2, &p_source,
-                              2, &p_set_type, 2, &p_set_name, 2, &p_family,
-                              2, &p_table, 2, &p_trust,
+            rc = db_stmt_exec(upd, 2, p_name, 2, p_kind, 2, p_source,
+                              2, &p_set_type, 2, p_set_name, 2, p_family,
+                              2, &p_table, 2, p_trust,
                               1, &enabled, 1, &refresh, 1, &timeout,
-                              1, &max_elements, 2, &p_auth_user, 0,
+                              1, &max_elements, 2, p_auth_user, 0,
                               2, &p_auth_header, 1, &id, 1, &tid);
         } else {
-            rc = db_stmt_exec(upd, 2, &p_name, 2, &p_kind, 2, &p_source,
-                              2, &p_set_type, 2, &p_set_name, 2, &p_family,
-                              2, &p_table, 2, &p_trust,
+            rc = db_stmt_exec(upd, 2, p_name, 2, p_kind, 2, p_source,
+                              2, &p_set_type, 2, p_set_name, 2, p_family,
+                              2, &p_table, 2, p_trust,
                               1, &enabled, 1, &refresh, 1, &timeout,
-                              1, &max_elements, 2, &p_auth_user,
-                              2, &p_auth_pass, 2, &p_auth_header,
+                              1, &max_elements, 2, p_auth_user,
+                              2, &p_auth_pass, 2, p_auth_header,
                               1, &id, 1, &tid);
         }
         if (rc != 0 && mysql_stmt_errno(upd) == 1062) dup = 1;
@@ -680,7 +680,7 @@ static int handle_feeds_fetch(http_request_t *req, http_response_t *res, void *u
             "UPDATE threat_feeds SET last_fetch_at=NOW(), last_error=? "
             "WHERE id=? AND tenant_id=?");
         char *ep = errtxt;
-        int urc = upd ? db_stmt_exec(upd, 2, &ep, 1, &id, 1, &tid) : -1;
+        int urc = upd ? db_stmt_exec(upd, 2, ep, 1, &id, 1, &tid) : -1;
         (void)urc;
         if (upd) db_stmt_close(upd);
         db_pool_release(pool, conn);
@@ -738,7 +738,7 @@ static int handle_feeds_fetch(http_request_t *req, http_response_t *res, void *u
             "UPDATE threat_feeds SET last_fetch_at=NOW(), last_error=? "
             "WHERE id=? AND tenant_id=?");
         char *ep = errtxt;
-        int urc = upd ? db_stmt_exec(upd, 2, &ep, 1, &id, 1, &tid) : -1;
+        int urc = upd ? db_stmt_exec(upd, 2, ep, 1, &id, 1, &tid) : -1;
         (void)urc;
         if (upd) db_stmt_close(upd);
         db_pool_release(pool, conn);
@@ -785,7 +785,7 @@ static int handle_feeds_fetch(http_request_t *req, http_response_t *res, void *u
         char *lm_p = result.last_modified;
         int urc = -1;
         if (upd) {
-            urc = db_stmt_exec(upd, 1, &rev, 2, &etag_p, 2, &lm_p,
+            urc = db_stmt_exec(upd, 1, &rev, 2, etag_p, 2, lm_p,
                                1, &id, 1, &tid);
             db_stmt_close(upd);
         }
@@ -1090,7 +1090,7 @@ static int handle_feed_apply(http_request_t *req, http_response_t *res, void *ud
             "WHERE tenant_id=? AND name=?");
         json_value_t *trow = NULL;
         char *tnp = template_name;
-        int trc = sel ? db_stmt_query_single(sel, &trow, 1, &tid, 2, &tnp) : -1;
+        int trc = sel ? db_stmt_query_single(sel, &trow, 1, &tid, 2, tnp) : -1;
         if (sel) db_stmt_close(sel);
         if (trc == 0 && trow && trow->type == JSON_OBJECT) {
             template_id = (int)json_get_number(trow, "id", 0);
@@ -1106,7 +1106,7 @@ static int handle_feed_apply(http_request_t *req, http_response_t *res, void *ud
                 "current_version,created_by) VALUES (?,?,'firewall_baseline',?,1,?)");
             char *tnp = template_name;
             char *desc = (char *)"threat-intel feed";
-            if (ins && db_stmt_exec(ins, 1, &tid, 2, &tnp, 2, &desc, 1, &uid) == 0) {
+            if (ins && db_stmt_exec(ins, 1, &tid, 2, tnp, 2, desc, 1, &uid) == 0) {
                 template_id = (int)mysql_stmt_insert_id(ins);
             }
             if (ins) db_stmt_close(ins);
@@ -1117,7 +1117,7 @@ static int handle_feed_apply(http_request_t *req, http_response_t *res, void *ud
                 "checksum,created_by) VALUES (?,?,?,?,?)");
             char *checksum_p = checksum;
             if (ver && db_stmt_exec(ver, 1, &template_id, 1, &template_version,
-                                    2, &payload_str, 2, &checksum_p, 1, &uid) == 0) {
+                                    2, &payload_str, 2, checksum_p, 1, &uid) == 0) {
                 if (template_version == 1) {
                     ok = 1; /* template insert already set current_version=1 */
                 } else {
@@ -1199,7 +1199,7 @@ static int handle_feed_allowlists_create(http_request_t *req, http_response_t *r
     long long new_id = 0;
     if (ins) {
         char *np = norm;
-        rc = db_stmt_exec(ins, 1, &tid, 2, &np);
+        rc = db_stmt_exec(ins, 1, &tid, 2, np);
         if (rc == 0) new_id = (long long)mysql_stmt_insert_id(ins);
         else if (mysql_stmt_errno(ins) == 1062) dup = 1;
         db_stmt_close(ins);

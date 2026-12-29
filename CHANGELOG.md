@@ -22,6 +22,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `nfnl_sendiov`/`sendmsg` on success, which caused `verdict failed: Success`
   to be logged for every single inspected packet.
 
+- `nftmc-api` DPI bridge no longer SIGSEGVs when handling quarantine events.
+  `db_stmt_query_single`/`db_stmt_exec` string binding (type 2) now takes the
+  `char *` value directly instead of `char **`. Callers were passing `&var`
+  where `var` was a `char[]` array (e.g. `g_bridge.quarantine_table` is
+  `char[64]`), so `strlen(*val)` read the array contents as a garbage pointer.
+  Fixed `bind_param` to accept `char *` and updated all ~90 call sites to pass
+  the string directly. Regression test added to `test_dpi_bridge.c` using a
+  `char[64]` table name. Quarantine events now reach `ensure_system_set` +
+  `insert_element`, populating both the DB `nft_set_elements` row and the
+  kernel `@dpi_quarantine4/6` set via immediate `nft -f` push.
+
 - Timed named-set elements no longer resurrect after expiring in the kernel
   or reset to full timeout on a full firewall apply. `load_table_sets`
   (`nft.c`) now filters out expired `nft_set_elements` rows and renders each

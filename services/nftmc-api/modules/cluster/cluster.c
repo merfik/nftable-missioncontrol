@@ -308,7 +308,7 @@ static void health_update(db_pool_t *pool, probe_result_t *r, int count) {
         char *ep = r[i].err;
         int lat = r[i].latency;
         int id = r[i].id;
-        db_stmt_exec(stmt, 2, &sp, 2, &sp, 2, &ep, 1, &lat, 1, &id);
+        db_stmt_exec(stmt, 2, sp, 2, sp, 2, ep, 1, &lat, 1, &id);
     }
     db_stmt_close(stmt);
     db_pool_release(pool, conn);
