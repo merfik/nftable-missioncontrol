@@ -164,8 +164,8 @@ int dpi_policy_add_entry(dpi_policy_t *p, json_value_t *entry);
  * Deterministic policy document + SHA-256 checksum (both caller-freed).
  * The checksum covers the document serialized with the keys
  * version, tenant_id, count, rules — in that order, checksum field excluded.
- * Consumers verify by rebuilding that projection from the parsed document
- * (JSON object key order is preserved by json_parse/json_stringify).
+ * The projection/checksum code is shared with the nftmc-dpi daemon
+ * (shared/c/nftmc_dpi_policy.h); consumers verify with dpi_policy_verify().
  */
 int dpi_policy_finalize(const dpi_policy_t *p, char **json_out, char **sha256_out);
 

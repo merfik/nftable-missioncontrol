@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Shared `dpi_policy.json` contract (`shared/c/nftmc_dpi_policy.{h,c}`):
+  single source of truth for the artifact the control plane emits and the
+  `nftmc-dpi` daemon (Milestone 2) consumes — the checksum projection
+  (`version,tenant_id,count,rules`), `dpi_policy_checksum()`/
+  `dpi_policy_verify()`, structural `dpi_policy_validate_schema()` (version,
+  count/rules agreement, entry shape, steering marks inside the reserved band)
+  and the reserved mark band constants (`NFTMC_DPI_MARK_MIN/MAX`, moved here
+  from `ast.h`). `dpi_policy_finalize()` now uses the shared checksum; new
+  ctest suite `dpi_policy_contract` covers the projection, tamper detection,
+  schema limits and emitter↔validator parity.
 - System-owned named sets (ROADMAP-2.0 Milestone 2, schema v16):
   `nft_sets.system_owned` tags sets that belong to nftmc itself — the
   `nftmc-dpi` quarantine feedback loop will provision `dpi_quarantine4` /
