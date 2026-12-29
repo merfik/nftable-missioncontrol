@@ -51,6 +51,10 @@ typedef struct {
 control_server_t *control_start(const control_config_t *cfg, char *err, size_t errcap);
 void control_stop(control_server_t *cs);
 
+/* Set socket file group by group name (best effort if group absent) and mode
+ * 0660 on the filesystem socket path itself. */
+void control_set_socket_owner(const char *path, const char *group_name);
+
 /* Stringify `msg` once and write it (plus newline) to every open connection.
  * Dead connections are dropped. Returns the number of successful writes. */
 size_t control_broadcast(control_server_t *cs, const json_value_t *msg);

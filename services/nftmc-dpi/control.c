@@ -97,6 +97,28 @@ static void reap_conns(control_server_t *cs) {
     pthread_mutex_unlock(&cs->lock);
 }
 
+void control_set_socket_owner(const char *path, const char *group_name) {
+    if (!path) return;
+    /* chmod is unconditional: without it a non-root umask (e.g. 0002) would
+       leave the socket 0775 when group "nftmc" is absent. chown before chmod
+       so 0660 is authoritative (chown clears setgid bits). Must chown the
+       filesystem path created by bind(2), NOT fchown(lfd): fchown on an
+       AF_UNIX socket descriptor only touches the anonymous sockfs inode,
+       leaving the on-disk socket owned by the daemon's primary group
+       (nftmc-dpi), which makes the API's connect() fail with EACCES. */
+    if (group_name) {
+        struct group *g = getgrnam(group_name);
+        if (g && chown(path, -1, g->gr_gid) != 0) {
+            syslog(LOG_WARNING, "nftmc-dpi: chown %s group %s failed: %s",
+                   path, group_name, strerror(errno));
+        }
+    }
+    if (chmod(path, 0660) != 0) {
+        syslog(LOG_WARNING, "nftmc-dpi: chmod %s 0660 failed: %s",
+               path, strerror(errno));
+    }
+}
+
 /* ---------- request handling ---------- */
 
 static void reply_hello(control_server_t *cs, int fd) {
@@ -466,12 +488,7 @@ control_server_t *control_start(const control_config_t *cfg, char *err, size_t e
     }
     /* 0660 + group nftmc: the co-located API (user nftmc) connects; best
        effort when the group/user layout differs (dev machines). */
-    chmod(cs->socket_path, 0660);
-    struct group *g = getgrnam("nftmc");
-    if (g) {
-        int rc = fchown(cs->lfd, -1, g->gr_gid);
-        (void)rc;
-    }
+    control_set_socket_owner(cs->socket_path, "nftmc");
 
     if (pthread_create(&cs->accept_tid, NULL, accept_thread, cs) != 0) {
         if (err && errcap) snprintf(err, errcap, "accept thread: %s", strerror(errno));
