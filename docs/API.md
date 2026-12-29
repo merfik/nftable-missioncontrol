@@ -313,6 +313,32 @@ The daemon itself lands with Milestone 2 (v1.2.0); until then the gate is
 permanently closed for DPI statements by design (no black-holing steering
 rules nothing can execute).
 
+### Quarantine feedback loop (v1.2.0+)
+
+With the daemon running, the full loop is live:
+
+1. A live `POST /apply` persists `/var/lib/nftmc/dpi/dpi_policy.json` **and
+   pushes the document to the daemon** over the control socket (a failed
+   push with a non-empty policy is reported as `dpi_push_warning`; the apply
+   itself succeeded).
+2. The daemon's NFQUEUE worker drops/marks flows per the policy and pushes
+   quarantine verdicts (source IP + timeout) back over the control socket.
+3. The API's bridge session audits every event (`dpi.quarantine`, hash-
+   chained, system origin) and — when `dpi_quarantine_table` is configured —
+   inserts the IP as a **timed element** into the system-owned
+   `@dpi_quarantine4`/`@dpi_quarantine6` set of that table (re-quarantining
+   an IP refreshes its timeout). The sets stay excluded from tenant diffs,
+   rollouts and rollback; the read-only view is
+   `GET /tables/{id}/sets?system=true`.
+
+Bridge configuration (`/etc/nftmc/api.conf`):
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `dpi_control_socket` | `/run/nftmc-dpi/control.sock` | shared with the gate: probe, policy push, quarantine session |
+| `dpi_quarantine_table` | *(empty)* | table hosting the system quarantine sets; empty = events audited but not inserted |
+| `dpi_quarantine_timeout` | `3600` | default element timeout (seconds) when an event carries none |
+
 ## Threat-intel feeds (admin only)
 
 | Method | Path | Body |

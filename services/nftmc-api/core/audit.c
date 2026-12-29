@@ -285,6 +285,13 @@ static void audit_write(db_pool_t *pool, int tenant_id, int user_id,
     free(diff_str);
 }
 
+void audit_system_event(db_pool_t *pool, const char *action,
+                        const char *target_type, const char *target_id,
+                        const char *ip, json_value_t *diff) {
+    /* System origin: tenant 1, no user (user_id NULL via the <= 0 path). */
+    audit_write(pool, 1, 0, action, target_type, target_id, ip, diff);
+}
+
 void audit_request(http_request_t *req, int status, const char *response_body, void *user_data) {
     db_pool_t *pool = user_data;
     if (!req || !req->method || !req->path) return;
