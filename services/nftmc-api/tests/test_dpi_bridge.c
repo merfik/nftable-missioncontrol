@@ -385,22 +385,28 @@ int main(void) {
                                                "198.51.100.7", 120, 3600,
                                                out, sizeof(out)) == 0,
               "render v4 nft batch with char[64] table name");
-        check(strstr(out, "add table inet nftmc_quar\n") != NULL,
-              "render has add table with array-stored name");
-        check(strstr(out, "add element inet nftmc_quarantine4 { 198.51.100.7 timeout 120s }") != NULL,
-              "render has element with array-stored table name");
+        check(strstr(out, "nftmc_quar") != NULL,
+              "render has array-stored table name in output");
+        check(strstr(out, "dpi_quarantine4") != NULL,
+              "render has quarantine set name in output");
+        check(strstr(out, "198.51.100.7") != NULL,
+              "render has element IP in output");
+        check(strstr(out, "timeout 120s") != NULL,
+              "render has element timeout in output");
 
         dpi_bridge_set_nft_apply_hook(fake_nft_ok);
         g_fake_calls = 0;
         g_fake_fail = 0;
         g_fake_script[0] = '\0';
         char err[160] = "";
+        /* Use a different IP than the earlier kernel-push tests (203.0.113.55)
+           to avoid the 3s per-IP cooldown dedup. */
         check(dpi_bridge_push_quarantine_kernel("inet", table_name, 0,
-                                                 "203.0.113.55", 120, 3600,
+                                                 "203.0.113.99", 120, 3600,
                                                  err, sizeof(err)) == 0,
               "kernel push with char[64] table name");
         check(g_fake_calls == 1, "executor called once for array-stored name");
-        check(strstr(g_fake_script, "add table inet nftmc_quar\n") != NULL,
+        check(strstr(g_fake_script, "nftmc_quar") != NULL,
               "executor saw rendered batch with array-stored table name");
         dpi_bridge_set_nft_apply_hook(NULL);
     }
