@@ -8,6 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Quarantine feedback loop now enforces in **kernel nftables**, not just the
+  DB (ROADMAP-2.0 Milestone 2 lab gate): `dpi_bridge` pushes an atomic
+  idempotent `nft -f` batch (`add table` / `add set … flags timeout` / `add
+  element … { <ip> timeout <N>s }` via the existing `nft_apply_file` sudoers
+  path) as soon as a quarantine event is processed, in addition to the DB
+  `nft_sets` / `nft_set_elements` upsert (which keeps future full applies in
+  sync). Table family is read from `nft_tables` (validated `ip`/`ip6`/`inet`),
+  IPs are `inet_pton`/`inet_ntop`-canonicalized (no raw event strings reach
+  the script), and kernel pushes are deduplicated per IP over a 3s cooldown.
+- `dpi_bridge` resident session no longer disconnects and reconnects every
+  ~3 seconds: previously `SO_RCVTIMEO` was 1000 ms while the daemon's default
+  heartbeat interval is 5000 ms, so idle `read_line()` timeouts tore down and
+  rebuilt the session in a loop and quarantine broadcasts were regularly
+  missed. Replaced with a `poll()`-driven buffered `session_next_line()`
+  reader (500 ms tick) where idle timeouts never close the connection and
+  partial lines are never discarded on timeout; reconnects happen only on
+  EOF/socket error. `dpi_bridge` quarantine tests now cover nft batch
+  rendering/injection rejection, kernel push via an injected executor hook
+  (`dpi_bridge_set_nft_apply_hook`), dedup/temp-file cleanup/failure paths and
+  session survival across >2s idle gaps.
 - `nftmc-dpi` NFQUEUE verdict path now passes the **L4 transport payload**
   (`dpi_flow_l7_payload()`: past the IPv4 IHL or IPv6 header + extension
   headers and the TCP data offset / 8-byte UDP header) to the TLS/HTTP/DNS

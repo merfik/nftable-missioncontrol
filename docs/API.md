@@ -323,13 +323,35 @@ With the daemon running, the full loop is live:
    itself succeeded).
 2. The daemon's NFQUEUE worker drops/marks flows per the policy and pushes
    quarantine verdicts (source IP + timeout) back over the control socket.
-3. The API's bridge session audits every event (`dpi.quarantine`, hash-
-   chained, system origin) and — when `dpi_quarantine_table` is configured —
-   inserts the IP as a **timed element** into the system-owned
-   `@dpi_quarantine4`/`@dpi_quarantine6` set of that table (re-quarantining
-   an IP refreshes its timeout). The sets stay excluded from tenant diffs,
-   rollouts and rollback; the read-only view is
-   `GET /tables/{id}/sets?system=true`.
+3. The API's bridge session (one persistent control connection — idle gaps
+   never reconnect it; only EOF/error does) audits every event
+   (`dpi.quarantine`, hash-chained, system origin) and — when
+   `dpi_quarantine_table` is configured (a table of family `inet`, `ip` or
+   `ip6` created in the DB) — inserts the IP as a **timed element** into the
+   system-owned `@dpi_quarantine4`/`@dpi_quarantine6` set of that table
+   (re-quarantining refreshes its timeout) **and pushes it immediately to
+   kernel nftables** via an atomic `nft -f` batch (`add table` / `add set`
+   with `flags timeout` / `add element { <ip> timeout <N>s }` through the
+   existing `sudoers` rule), deduplicating kernel pushes per IP over a short
+   cooldown. Because the elements are also in `nft_set_elements`, subsequent
+   full applies re-render them from the DB. The sets stay excluded from
+   tenant diffs, rollouts and rollback; the read-only view is
+   `GET /tables/{id}/sets?system=true` (or `GET /api/v1/firewall/tables/{id}/sets?system=true`).
+
+To actually drop quarantined traffic in the kernel (and keep subsequent
+packets from that host out of NFQUEUE), put an ordinary AST rule referencing
+the set in a `filter` chain on `hook forward` with a priority numerically
+lower than the steering chain (e.g. `-10` vs `0`), before steering takes
+effect:
+
+```json
+{"statements":[
+  {"type":"match","left":"ip saddr","op":"in","right":{"@set":"dpi_quarantine4"}},
+  {"type":"drop"}
+]}
+```
+
+(and the `ip6 saddr` / `@dpi_quarantine6` equivalent for IPv6).
 
 Bridge configuration (`/etc/nftmc/api.conf`):
 

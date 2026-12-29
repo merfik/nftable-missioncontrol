@@ -120,11 +120,31 @@ detection (libnetfilter-queue); minimal builds keep working without it.
 
 The control plane runs a resident **bridge session** (`dpi_bridge` in
 `nftmc-api`) on `dpi_control_socket`: it registers (hello), tracks the
-daemon's heartbeats (liveness) and receives quarantine events. Each event is
-audited (`dpi.quarantine`, hash-chained, system origin) and — when
-`dpi_quarantine_table` is configured — inserted as a timed element into the
-system-owned `@dpi_quarantine4/6` set of that table (re-quarantining refreshes
-the timeout; `dpi_quarantine_timeout` is the default). Live applies push the
+daemon's heartbeats (liveness) and receives quarantine events over a
+buffered line reader driven by `poll()` ticks — idle periods never close or
+reconnect the session (only EOF/socket error or bridge stop does), so events
+and heartbeats are received on one long-lived connection regardless of
+`heartbeat_interval_ms`. Each event is audited (`dpi.quarantine`,
+hash-chained, system origin) and — when `dpi_quarantine_table` is configured
+(table family `ip`, `ip6` or `inet`) — inserted as a timed element into the
+system-owned `@dpi_quarantine4/6` set of that table in the DB (so later full
+applies re-render it) AND pushed immediately into kernel nftables with an
+idempotent atomic batch:
+
+```
+add table <family> <quarantine_table>
+add set <family> <quarantine_table> dpi_quarantine4 { type ipv4_addr; flags timeout; timeout <default>s; }
+add element <family> <quarantine_table> dpi_quarantine4 { <ip> timeout <timeout>s }
+```
+
+(repeated through `nft -f` via the existing sudoers rule; IPv6 uses
+`dpi_quarantine6` / `ipv6_addr`). Kernel pushes for the same source IP are
+deduplicated over a 3-second cooldown to absorb packet bursts; addresses are
+validated and canonicalized via `inet_pton`/`inet_ntop` before rendering.
+Operators drop quarantined hosts with ordinary AST rules matching
+`@dpi_quarantine4` / `@dpi_quarantine6` in a `forward` chain whose priority
+is numerically lower than the DPI steering chain (e.g. `-10` before `0`), so
+already-quarantined sources never re-enter NFQUEUE. Live applies push the
 finalized policy to the daemon in addition to writing the artifact file; a
 failed push with a non-empty policy surfaces as `dpi_push_warning`.
 

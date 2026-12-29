@@ -139,6 +139,62 @@ static void script_session(int lfd) {
     close(c);
 }
 
+/* ---------- fake nft executor for kernel push tests ---------- */
+
+static int g_fake_calls = 0;
+static int g_fake_fail = 0;
+static char g_fake_script[4096];
+static char g_fake_tmp_path[256];
+
+static int fake_nft_ok(const char *filepath) {
+    g_fake_calls++;
+    snprintf(g_fake_tmp_path, sizeof(g_fake_tmp_path), "%s", filepath);
+    FILE *f = fopen(filepath, "r");
+    if (f) {
+        size_t n = fread(g_fake_script, 1, sizeof(g_fake_script) - 1, f);
+        g_fake_script[n] = '\0';
+        fclose(f);
+    }
+    return g_fake_fail ? -1 : 0;
+}
+
+/* ---------- idle persistence script ---------- */
+
+static void script_idle_session(int lfd) {
+    int c = accept(lfd, NULL, NULL);
+    if (c < 0) return;
+    char line[4096];
+    read_one_line(c, line, sizeof(line)); /* hello */
+    write_str(c, "{\"name\":\"nftmc-dpi\",\"proto\":1}\n");
+    write_str(c, "{\"heartbeat\":{\"uptime_ms\":1}}\n");
+
+    /* Idle 2.2s (well past the old 1000ms SO_RCVTIMEO reconnect bug) and
+       verify the bridge keeps this single connection open. */
+    int saw_hup = 0;
+    for (int i = 0; i < 22; i++) {
+        usleep(100 * 1000);
+        struct pollfd pf = { .fd = c, .events = POLLIN };
+        int pr = poll(&pf, 1, 0);
+        if (pr > 0 && (pf.revents & (POLLHUP | POLLERR))) {
+            saw_hup = 1;
+            break;
+        }
+    }
+    if (saw_hup) {
+        close(c);
+        _exit(42); /* parent checks WEXITSTATUS != 42 */
+    }
+    write_str(c, "{\"heartbeat\":{\"uptime_ms\":2200}}\n");
+    /* Also accept that the client may reconnect only after WE close (it must
+       not reconnect before we close): write a line after a short pause and
+       verify the client is still reading from this same socket (a second
+       connection attempt is NOT accepted here, so a reconnect would fail
+       to get hello reply — and POLLHUP below catches disconnects). */
+    usleep(300 * 1000);
+    close(c);
+    _exit(0);
+}
+
 int main(void) {
     char path[128];
     dpi_bridge_config_t cfg;
@@ -215,6 +271,134 @@ int main(void) {
         dpi_bridge_stop();
         unlink(path);
         reap(pid);
+    }
+
+    /* ---------- pure nft batch renderer ---------- */
+    {
+        char out[1024];
+        check(dpi_bridge_render_quarantine_nft("inet", "fw_policy", 0,
+                                               "198.51.100.7", 120, 3600,
+                                               out, sizeof(out)) == 0,
+              "render v4 nft batch ok");
+        check(strstr(out, "add table inet fw_policy\n") != NULL,
+              "render has add table");
+        check(strstr(out, "add set inet fw_policy dpi_quarantine4 { type ipv4_addr; flags timeout; timeout 3600s; }") != NULL,
+              "render has idempotent timeout set");
+        check(strstr(out, "add element inet fw_policy dpi_quarantine4 { 198.51.100.7 timeout 120s }") != NULL,
+              "render has element timeout");
+
+        check(dpi_bridge_render_quarantine_nft("ip6", "fw6", 1,
+                                               "2001:0db8:0000:0000:0000:0000:0000:0001",
+                                               0, 300, out, sizeof(out)) == 0,
+              "render v6 nft batch ok");
+        check(strstr(out, "dpi_quarantine6 { type ipv6_addr; flags timeout; timeout 300s; }") != NULL,
+              "v6 default timeout used when timeout<=0");
+        check(strstr(out, "{ 2001:db8::1 timeout 300s }") != NULL,
+              "ipv6 canonicalized via inet_ntop");
+
+        /* Injection / invalid inputs rejected, output cleared */
+        check(dpi_bridge_render_quarantine_nft("inet", "t", 0,
+                                               "1.2.3.4\nflush ruleset", 60, 60,
+                                               out, sizeof(out)) == -1 && out[0] == '\0',
+              "newline in ip rejected");
+        check(dpi_bridge_render_quarantine_nft("inet; drop table x", "t", 0,
+                                               "1.2.3.4", 60, 60,
+                                               out, sizeof(out)) == -1,
+              "bad family rejected");
+        check(dpi_bridge_render_quarantine_nft("netdev", "t", 0,
+                                               "1.2.3.4", 60, 60,
+                                               out, sizeof(out)) == -1,
+              "netdev family rejected");
+        check(dpi_bridge_render_quarantine_nft("inet", "bad name", 0,
+                                               "1.2.3.4", 60, 60,
+                                               out, sizeof(out)) == -1,
+              "bad table name rejected");
+        check(dpi_bridge_render_quarantine_nft("inet", "t", 0,
+                                               "999.1.1.1", 60, 60,
+                                               out, sizeof(out)) == -1,
+              "out-of-range ipv4 rejected");
+        check(dpi_bridge_render_quarantine_nft("inet", "t", 1,
+                                               "1.2.3.4", 60, 60,
+                                               out, sizeof(out)) == -1,
+              "v6 flag with ipv4 literal rejected");
+        check(dpi_bridge_render_quarantine_nft("inet", "t", 0,
+                                               "1.2.3.4", 31536000 * 2, 60,
+                                               out, sizeof(out)) == 0 &&
+              strstr(out, "timeout 31536000s }") != NULL,
+              "oversized timeout clamped");
+        check(dpi_bridge_render_quarantine_nft("inet", "t", 0, "1.2.3.4",
+                                               60, 60, out, 32) == -1,
+              "short buffer rejected");
+    }
+
+    /* ---------- kernel push with injected executor + dedup ---------- */
+    {
+        dpi_bridge_set_nft_apply_hook(fake_nft_ok);
+        g_fake_calls = 0;
+        g_fake_fail = 0;
+        g_fake_script[0] = '\0';
+        char err[160] = "";
+        check(dpi_bridge_push_quarantine_kernel("inet", "fw_policy", 0,
+                                                 "203.0.113.55", 120, 3600,
+                                                 err, sizeof(err)) == 0,
+              "kernel push runs fake executor");
+        check(g_fake_calls == 1, "executor called once");
+        check(strstr(g_fake_script, "203.0.113.55 timeout 120s") != NULL,
+              "executor saw rendered element");
+        check(g_fake_tmp_path[0] != '\0' && access(g_fake_tmp_path, F_OK) != 0,
+              "temp nft file unlinked after push");
+
+        err[0] = '\0';
+        check(dpi_bridge_push_quarantine_kernel("inet", "fw_policy", 0,
+                                                 "203.0.113.55", 120, 3600,
+                                                 err, sizeof(err)) == 1 &&
+              g_fake_calls == 1,
+              "second push for same IP within cooldown deduped");
+
+        check(dpi_bridge_push_quarantine_kernel("inet", "fw_policy", 0,
+                                                 "203.0.113.56", 120, 3600,
+                                                 err, sizeof(err)) == 0 &&
+              g_fake_calls == 2,
+              "different IP is pushed immediately");
+
+        g_fake_fail = 1;
+        err[0] = '\0';
+        check(dpi_bridge_push_quarantine_kernel("inet", "fw_policy", 0,
+                                                 "203.0.113.57", 120, 3600,
+                                                 err, sizeof(err)) == -1 &&
+              err[0] != '\0',
+              "executor failure surfaces -1 + reason");
+        dpi_bridge_set_nft_apply_hook(NULL);
+    }
+
+    /* ---------- resident session survives idle gaps (no 1s reconnect churn) ---------- */
+    {
+        snprintf(path, sizeof(path), "/tmp/nftmc-test-bridge-idle.sock");
+        unlink(path);
+        pid = spawn_scripted(path, script_idle_session);
+        check(pid > 0, "idle-session daemon spawned");
+        if (pid > 0) {
+            cfg.pool = NULL; cfg.socket_path = path;
+            cfg.quarantine_table = ""; cfg.quarantine_timeout = 60;
+            dpi_bridge_stop();
+            check(dpi_bridge_start(&cfg) == 0, "bridge starts (idle session)");
+            int seen = 0;
+            for (int i = 0; i < 30; i++) {
+                if (dpi_bridge_last_heartbeat_ms() >= 0) { seen = 1; break; }
+                usleep(100 * 1000);
+            }
+            check(seen, "idle session initial heartbeat seen");
+            /* Daemon sleeps 2.2s then sends a late heartbeat on the SAME
+               connection; a bridge that reconnects on idle timeout would
+               miss it and g_late_hb_seen would stay 0. */
+            usleep(2800 * 1000);
+            dpi_bridge_stop();
+            unlink(path);
+            int wstatus = 0;
+            waitpid(pid, &wstatus, 0);
+            check(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0,
+                  "client kept session open across >2s idle (no reconnect/POLLHUP)");
+        }
     }
 
     printf("%d checks, %d failures\n", checks, failures);

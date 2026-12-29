@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: MIT */
 #define _GNU_SOURCE
 #include "dpi_bridge.h"
+#include "ast.h"
 #include "audit.h"
 #include "nftmc_json.h"
+#include "sets.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -17,6 +20,9 @@
 #include <syslog.h>
 #include <time.h>
 #include <unistd.h>
+
+/* Shared with nft.c (runs `sudo -n nft -f`); overridable in unit tests. */
+extern int nft_apply_file(const char *filepath);
 
 /*
  * Control-plane side of the nftmc-dpi channel — see dpi_bridge.h.
@@ -34,7 +40,31 @@ static atomic_int g_running;
 static atomic_llong g_last_heartbeat_ms; /* CLOCK_MONOTONIC; -1 = never */
 
 #define BRIDGE_RECONNECT_MS 2000
-#define BRIDGE_IO_TIMEOUT_MS 1000
+#define BRIDGE_HELLO_TIMEOUT_MS 2000
+/* Poll tick for the resident session: idle ticks never tear down the
+ * connection (heartbeats may be seconds apart), they only let the loop
+ * observe `g_running`. */
+#define BRIDGE_SESSION_TICK_MS 500
+#define SESSION_READ_BUF 65536
+
+/* Minimum interval between kernel `nft -f` pushes for the same source IP.
+ * Collapses bursts of matching packets before the drop rule engages; the DB
+ * upsert and audit still run per event. */
+#define QUAR_KERNEL_COOLDOWN_MS 3000
+
+#define QUAR_RECENT_CAP 1024
+static struct {
+    char ip[48];
+    long long pushed_ms;
+} g_quar_recent[QUAR_RECENT_CAP];
+static size_t g_quar_recent_pos = 0;
+static pthread_mutex_t g_quar_recent_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int (*g_nft_apply_hook)(const char *filepath) = NULL;
+
+void dpi_bridge_set_nft_apply_hook(int (*fn)(const char *filepath)) {
+    g_nft_apply_hook = fn;
+}
 
 static long long now_ms(void) {
     struct timespec ts;
@@ -83,35 +113,73 @@ static int write_all(int fd, const char *buf, size_t len) {
     return 0;
 }
 
-/*
- * Read one \n-terminated line (bounded by BRIDGE_IO_TIMEOUT_MS via
- * SO_RCVTIMEO). Returns a strdup'd line without the newline, or NULL on
- * timeout/EOF/error. Per-call buffer (no shared static state) so the
- * session thread and a concurrent policy push may read at the same time.
- */
-static char *read_line(int fd, size_t *line_out) {
-    size_t cap = 65536;
-    char *buf = (char *)malloc(cap);
-    if (!buf) return NULL;
-    size_t len = 0;
+/* Session-scoped buffered line reader: partial lines survive idle poll
+ * ticks, and idle timeouts NEVER close/reconnect the socket. Only used by
+ * the session thread (policy pushes keep their own short-lived socket +
+ * SO_RCVTIMEO). */
+typedef struct {
+    int fd;
+    char buf[SESSION_READ_BUF];
+    size_t start, len;
+} session_reader_t;
+
+/* Returns 1 with *line_out malloc'd (newline stripped), 0 on tick timeout
+ * with no complete line yet, -1 on EOF/error/stop. */
+static int session_next_line(session_reader_t *r, char **line_out,
+                             long timeout_ms) {
+    if (line_out) *line_out = NULL;
+    if (!r || !line_out) return -1;
     for (;;) {
-        char c;
-        ssize_t n = read(fd, &c, 1);
-        if (n < 0) {
+        if (!atomic_load_explicit(&g_running, memory_order_relaxed)) return -1;
+        if (r->len > 0) {
+            void *nl = memchr(r->buf + r->start, '\n', r->len);
+            if (nl) {
+                size_t n = (size_t)((char *)nl - (r->buf + r->start));
+                char *s = (char *)malloc(n + 1);
+                if (!s) return -1;
+                memcpy(s, r->buf + r->start, n);
+                s[n] = '\0';
+                r->start += n + 1;
+                r->len -= n + 1;
+                *line_out = s;
+                return 1;
+            }
+            /* No newline yet: compact unread bytes to the buffer front. */
+            if (r->start > 0) {
+                memmove(r->buf, r->buf + r->start, r->len);
+                r->start = 0;
+            }
+            if (r->len == sizeof(r->buf)) {
+                /* Overlong line (> 64 KiB) with no newline: discard so far. */
+                r->start = r->len = 0;
+                continue;
+            }
+        } else {
+            r->start = 0;
+        }
+
+        struct pollfd pfd;
+        memset(&pfd, 0, sizeof(pfd));
+        pfd.fd = r->fd;
+        pfd.events = POLLIN;
+        int pr = poll(&pfd, 1, (int)timeout_ms);
+        if (pr < 0) {
             if (errno == EINTR) continue;
-            free(buf);
-            return NULL;
+            return -1;
         }
-        if (n == 0) { free(buf); return NULL; } /* EOF */
-        if (c == '\n') {
-            buf[len] = '\0';
-            if (line_out) *line_out = len;
-            char *out = strdup(buf);
-            free(buf);
-            return out;
+        if (pr == 0) return 0; /* tick timeout: no complete line yet */
+        if (pfd.revents & (POLLERR | POLLNVAL)) return -1;
+        if (pfd.revents & (POLLIN | POLLHUP)) {
+            ssize_t n = recv(r->fd, r->buf + r->start + r->len,
+                             sizeof(r->buf) - r->len, 0);
+            if (n < 0) {
+                if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+                    continue;
+                return -1;
+            }
+            if (n == 0) return -1; /* peer closed (EOF) */
+            r->len += (size_t)n;
         }
-        if (len + 1 < cap) buf[len++] = c;
-        /* overlong line: keep draining until newline but cap the stored prefix */
     }
 }
 
@@ -122,10 +190,14 @@ static void set_io_timeout(int fd, int ms) {
 
 /* ---------- quarantine handling ---------- */
 
-/* Ensure the system-owned set exists in the configured table; returns its id. */
-static long ensure_system_set(int v6, char *err, size_t errcap) {
-    const char *set_name = v6 ? "dpi_quarantine6" : "dpi_quarantine4";
+/* Ensure the system-owned set exists in the configured table; returns its id.
+ * Also returns the table's nft family (validated: ip/ip6/inet) in family_out. */
+static long ensure_system_set(int v6, char *family_out, size_t fam_cap,
+                              char *err, size_t errcap) {
+    const char *set_name = v6 ? NFTMC_DPI_QUARANTINE_SET6
+                              : NFTMC_DPI_QUARANTINE_SET4;
     const char *type = v6 ? "ipv6_addr" : "ipv4_addr";
+    if (family_out && fam_cap) family_out[0] = '\0';
 
     MYSQL *conn = db_pool_acquire(g_bridge.pool);
     if (!conn) {
@@ -134,24 +206,33 @@ static long ensure_system_set(int v6, char *err, size_t errcap) {
     }
     long set_id = -1;
     MYSQL_STMT *stmt = db_prepare(conn,
-        "SELECT t.id FROM nft_tables t WHERE t.tenant_id=1 AND t.name=?");
+        "SELECT t.id, t.family FROM nft_tables t "
+        "WHERE t.tenant_id=1 AND t.name=? AND t.family IN ('ip','ip6','inet') "
+        "ORDER BY IF(t.family='inet',0,1), t.id ASC LIMIT 1");
     json_value_t *row = NULL;
     int table_id = -1;
+    char family[8] = "";
     if (stmt) {
         if (db_stmt_query_single(stmt, &row, 2, &g_bridge.quarantine_table) == 0 &&
             row && row->type == JSON_OBJECT) {
             table_id = atoi(json_get_string(row, "id", "-1"));
+            snprintf(family, sizeof(family), "%s",
+                     json_get_string(row, "family", ""));
         }
         json_free(row);
         db_stmt_close(stmt);
     }
-    if (table_id <= 0) {
+    if (table_id <= 0 ||
+        (strcmp(family, "ip") != 0 && strcmp(family, "ip6") != 0 &&
+         strcmp(family, "inet") != 0)) {
         if (err && errcap)
-            snprintf(err, errcap, "quarantine table '%s' not found",
+            snprintf(err, errcap, "quarantine table '%s' (ip/ip6/inet) not found",
                      g_bridge.quarantine_table);
         db_pool_release(g_bridge.pool, conn);
         return -1;
     }
+    if (family_out && fam_cap)
+        snprintf(family_out, fam_cap, "%s", family);
     /* existing set? */
     row = NULL;
     stmt = db_prepare(conn,
@@ -205,6 +286,117 @@ static int insert_element(long set_id, const char *ip, long timeout) {
     return rc;
 }
 
+int dpi_bridge_render_quarantine_nft(const char *family, const char *table,
+                                     int v6, const char *ip, long timeout,
+                                     long default_timeout,
+                                     char *out, size_t cap) {
+    if (!family || !table || !ip || !out || cap == 0) return -1;
+    out[0] = '\0';
+    if (strcmp(family, "ip") != 0 && strcmp(family, "ip6") != 0 &&
+        strcmp(family, "inet") != 0)
+        return -1;
+    if (!nft_name_is_valid(table)) return -1;
+
+    /* Validate + canonicalize the address (hex/dot/colon only — no text from
+       the event can ever reach the nft script). */
+    char canon[INET6_ADDRSTRLEN];
+    if (v6) {
+        struct in6_addr a6;
+        if (inet_pton(AF_INET6, ip, &a6) != 1) return -1;
+        if (!inet_ntop(AF_INET6, &a6, canon, sizeof(canon))) return -1;
+    } else {
+        struct in_addr a4;
+        if (inet_pton(AF_INET, ip, &a4) != 1) return -1;
+        if (!inet_ntop(AF_INET, &a4, canon, sizeof(canon))) return -1;
+    }
+
+    if (default_timeout <= 0) default_timeout = 3600;
+    if (default_timeout > NFT_SET_MAX_TIMEOUT) default_timeout = NFT_SET_MAX_TIMEOUT;
+    if (timeout <= 0) timeout = default_timeout;
+    if (timeout > NFT_SET_MAX_TIMEOUT) timeout = NFT_SET_MAX_TIMEOUT;
+
+    const char *set_name = v6 ? NFTMC_DPI_QUARANTINE_SET6
+                              : NFTMC_DPI_QUARANTINE_SET4;
+    const char *set_type = v6 ? "ipv6_addr" : "ipv4_addr";
+    int n = snprintf(out, cap,
+                     "add table %s %s\n"
+                     "add set %s %s %s { type %s; flags timeout; timeout %lds; }\n"
+                     "add element %s %s %s { %s timeout %lds }\n",
+                     family, table,
+                     family, table, set_name, set_type, default_timeout,
+                     family, table, set_name, canon, timeout);
+    if (n < 0 || (size_t)n >= cap) {
+        out[0] = '\0';
+        return -1;
+    }
+    return 0;
+}
+
+int dpi_bridge_push_quarantine_kernel(const char *family, const char *table,
+                                      int v6, const char *ip, long timeout,
+                                      long default_timeout,
+                                      char *err, size_t errcap) {
+    char script[1024];
+    if (dpi_bridge_render_quarantine_nft(family, table, v6, ip, timeout,
+                                         default_timeout, script,
+                                         sizeof(script)) != 0) {
+        if (err && errcap) snprintf(err, errcap, "could not render nft batch");
+        return -1;
+    }
+
+    /* Dedup kernel pushes per IP (audit + DB upsert already ran). */
+    long long now = now_ms();
+    pthread_mutex_lock(&g_quar_recent_lock);
+    for (size_t i = 0; i < QUAR_RECENT_CAP; i++) {
+        if (g_quar_recent[i].ip[0] &&
+            strcmp(g_quar_recent[i].ip, ip) == 0) {
+            if (now - g_quar_recent[i].pushed_ms < QUAR_KERNEL_COOLDOWN_MS) {
+                pthread_mutex_unlock(&g_quar_recent_lock);
+                return 1; /* suppressed: recently pushed (not an error) */
+            }
+            g_quar_recent[i].pushed_ms = now;
+            pthread_mutex_unlock(&g_quar_recent_lock);
+            goto do_push;
+        }
+    }
+    {
+        size_t slot = g_quar_recent_pos++ % QUAR_RECENT_CAP;
+        snprintf(g_quar_recent[slot].ip, sizeof(g_quar_recent[slot].ip),
+                 "%s", ip);
+        g_quar_recent[slot].pushed_ms = now;
+    }
+    pthread_mutex_unlock(&g_quar_recent_lock);
+
+do_push:;
+    char tmp[] = "/tmp/nftmc_qXXXXXX";
+    int fd = mkstemp(tmp);
+    if (fd < 0) {
+        if (err && errcap)
+            snprintf(err, errcap, "mkstemp failed: %s", strerror(errno));
+        return -1;
+    }
+    size_t slen = strlen(script), off = 0;
+    int wok = 1;
+    while (off < slen) {
+        ssize_t w = write(fd, script + off, slen - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            wok = 0;
+            break;
+        }
+        off += (size_t)w;
+    }
+    close(fd);
+    int rc = -1;
+    if (wok) {
+        rc = g_nft_apply_hook ? g_nft_apply_hook(tmp) : nft_apply_file(tmp);
+    }
+    unlink(tmp);
+    if (rc != 0 && err && errcap)
+        snprintf(err, errcap, "nft apply failed (rc=%d)", rc);
+    return rc == 0 ? 0 : -1;
+}
+
 static void handle_quarantine(json_value_t *ev) {
     const char *family = json_get_string(ev, "family", "ipv4");
     const char *ip = json_get_string(ev, "ip", NULL);
@@ -244,8 +436,10 @@ static void handle_quarantine(json_value_t *ev) {
 
     if (!g_bridge.quarantine_table[0] || !g_bridge.pool) return; /* audit-only */
 
-    char err[160];
-    long set_id = ensure_system_set(v6, err, sizeof(err));
+    char err[160] = "";
+    char tfamily[8] = "";
+    long set_id = ensure_system_set(v6, tfamily, sizeof(tfamily),
+                                    err, sizeof(err));
     if (set_id <= 0) {
         syslog(LOG_WARNING, "nftmc-api: quarantine %.45s not inserted: %s",
                ip, err);
@@ -256,9 +450,23 @@ static void handle_quarantine(json_value_t *ev) {
                ip);
         return;
     }
-    syslog(LOG_INFO, "nftmc-api: quarantined %.45s in %s/%s (%ld s)",
-           ip, g_bridge.quarantine_table,
-           v6 ? "dpi_quarantine6" : "dpi_quarantine4", timeout);
+
+    /* Push to the kernel immediately (idempotent add table/set/element batch
+       via `sudo -n nft -f`) so quarantine does not wait for a full apply.
+       Future applies re-render the same set + elements from the DB. */
+    int krc = dpi_bridge_push_quarantine_kernel(
+        tfamily, g_bridge.quarantine_table, v6, ip, timeout,
+        g_bridge.quarantine_timeout, err, sizeof(err));
+    if (krc < 0) {
+        syslog(LOG_WARNING,
+               "nftmc-api: kernel quarantine push failed for %s (in DB, apply will sync): %s",
+               ip, err);
+    } else {
+        syslog(LOG_INFO, "nftmc-api: quarantined %s in %s/%s (%ld s)%s",
+               ip, g_bridge.quarantine_table,
+               v6 ? NFTMC_DPI_QUARANTINE_SET6 : NFTMC_DPI_QUARANTINE_SET4,
+               timeout, krc == 1 ? " (dedup: kernel refreshed recently)" : "");
+    }
 }
 
 /* ---------- session thread ---------- */
@@ -281,13 +489,21 @@ static void *session_thread(void *arg) {
             sleep_interruptible(BRIDGE_RECONNECT_MS);
             continue;
         }
-        set_io_timeout(fd, BRIDGE_IO_TIMEOUT_MS);
+        session_reader_t sr;
+        memset(&sr, 0, sizeof(sr));
+        sr.fd = fd;
 
         /* Register (hello) — log the daemon identity + protocol. */
         static const char hello[] = "{\"hello\":1}\n";
         if (write_all(fd, hello, strlen(hello)) == 0) {
-            char *line = read_line(fd, NULL);
-            if (line) {
+            char *line = NULL;
+            long long deadline = now_ms() + BRIDGE_HELLO_TIMEOUT_MS;
+            while (atomic_load_explicit(&g_running, memory_order_relaxed)) {
+                long long rem = deadline - now_ms();
+                if (rem <= 0) break;
+                int rr = session_next_line(&sr, &line, rem);
+                if (rr < 0) break;
+                if (rr == 0) continue; /* tick timeout: keep waiting for hello */
                 char *perr = NULL;
                 json_value_t *info = json_parse(line, strlen(line), &perr);
                 free(perr);
@@ -299,12 +515,18 @@ static void *session_thread(void *arg) {
                 }
                 json_free(info);
                 free(line);
+                break;
             }
         }
 
+        /* Resident loop: idle tick timeouts just loop (session stays up
+           regardless of daemon heartbeat_interval_ms); only EOF/error or
+           bridge stop breaks and reconnects. */
         while (atomic_load_explicit(&g_running, memory_order_relaxed)) {
-            char *line = read_line(fd, NULL);
-            if (!line) break; /* timeout, EOF or error: reconnect */
+            char *line = NULL;
+            int rr = session_next_line(&sr, &line, BRIDGE_SESSION_TICK_MS);
+            if (rr < 0) break;
+            if (rr == 0) continue;
             char *perr = NULL;
             json_value_t *msg = json_parse(line, strlen(line), &perr);
             free(perr);
@@ -344,7 +566,7 @@ int dpi_bridge_push_policy(const char *doc_json, char *err, size_t errcap) {
         if (err && errcap) snprintf(err, errcap, "%s", cerr);
         return -1;
     }
-    set_io_timeout(fd, 2000);
+    set_io_timeout(fd, BRIDGE_HELLO_TIMEOUT_MS);
 
     size_t dlen = strlen(doc_json);
     char *msg = malloc(dlen + 32);
@@ -362,7 +584,23 @@ int dpi_bridge_push_policy(const char *doc_json, char *err, size_t errcap) {
     }
     int rc = -1;
     if (write_all(fd, msg, (size_t)n) == 0) {
-        char *line = read_line(fd, NULL);
+        /* Policy push response (short-lived socket with SO_RCVTIMEO): read
+           up to the first newline or EOF/timeout. */
+        char rbuf[8192];
+        size_t rlen = 0;
+        char *line = NULL;
+        while (rlen + 1 < sizeof(rbuf)) {
+            char c;
+            ssize_t n = read(fd, &c, 1);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            if (c == '\n') break;
+            rbuf[rlen++] = c;
+        }
+        if (rlen > 0) {
+            rbuf[rlen] = '\0';
+            line = strdup(rbuf);
+        }
         if (line) {
             char *perr = NULL;
             json_value_t *resp = json_parse(line, strlen(line), &perr);
@@ -406,6 +644,10 @@ int dpi_bridge_start(const dpi_bridge_config_t *cfg) {
     g_bridge.quarantine_timeout =
         cfg->quarantine_timeout > 0 ? cfg->quarantine_timeout : 3600;
     atomic_store_explicit(&g_last_heartbeat_ms, -1, memory_order_relaxed);
+    pthread_mutex_lock(&g_quar_recent_lock);
+    memset(g_quar_recent, 0, sizeof(g_quar_recent));
+    g_quar_recent_pos = 0;
+    pthread_mutex_unlock(&g_quar_recent_lock);
     atomic_store_explicit(&g_running, 1, memory_order_relaxed);
     if (pthread_create(&g_tid, NULL, session_thread, NULL) != 0) {
         atomic_store_explicit(&g_running, 0, memory_order_relaxed);
