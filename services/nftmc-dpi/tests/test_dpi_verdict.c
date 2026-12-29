@@ -256,6 +256,110 @@ int main(void) {
         json_free(e);
     }
 
+    /* ---------- L4 payload extraction (the NFQUEUE -> dissector boundary) ----------
+     * The NFQUEUE packet body starts at the IP header, but dissectors parse
+     * L4 payloads. These checks guard the slicing that feeds TLS/HTTP/DNS. */
+    {
+        const char *req = "GET /c2 HTTP/1.1\r\nHost: evil.example\r\nUser-Agent: lab\r\n\r\n";
+        size_t rlen = strlen(req);
+        uint8_t pkt[512];
+        memset(pkt, 0, sizeof(pkt));
+        /* IPv4 header (IHL 20) + TCP header with 4 option bytes (data offset 32) */
+        pkt[0] = 0x45; pkt[2] = (uint8_t)((40 + rlen) >> 8); pkt[3] = (uint8_t)(40 + rlen);
+        pkt[9] = 6;
+        pkt[12] = 10; pkt[13] = 0; pkt[14] = 0; pkt[15] = 9;
+        pkt[16] = 10; pkt[17] = 0; pkt[18] = 0; pkt[19] = 8;
+        size_t l4 = 20;
+        pkt[l4] = 0x30; pkt[l4 + 1] = 0x39;   /* sport 12345 */
+        pkt[l4 + 2] = 0x00; pkt[l4 + 3] = 80; /* dport 80 */
+        pkt[l4 + 12] = 0x80;                  /* data offset = 32 bytes */
+        memcpy(pkt + 52, req, rlen);
+        size_t plen = 52 + rlen;
+
+        dpi_flow_t f;
+        check(dpi_flow_from_packet(pkt, plen, &f) == 0, "packet with tcp options: flow ok");
+        const uint8_t *l7 = NULL;
+        size_t l7_len = 0;
+        check(dpi_flow_l7_payload(pkt, plen, &f, &l7, &l7_len) == 0,
+              "l7 slice extracted");
+        check(l7 == pkt + 52 && l7_len == rlen, "l7 slice skips ip + tcp options");
+        http_info_t hi;
+        check(dissect_http1_request(l7, l7_len, &hi) == 0 &&
+              strcmp(hi.host, "evil.example") == 0, "http dissected from l7 slice");
+        http_info_t bad;
+        check(dissect_http1_request(pkt, plen, &bad) != 0,
+              "ip header start is NOT an http request (regression guard)");
+
+        /* Full packet -> flow -> l7 -> dissect -> verdict pipeline */
+        json_value_t *e = entry(
+            "[{\"type\":\"l7_match\",\"protocol\":\"http\",\"field\":\"host\","
+            "\"op\":\"==\",\"value\":\"evil.example\"},"
+            "{\"type\":\"quarantine\",\"target\":\"src\",\"action\":\"drop\"}]");
+        dpi_verdict_t v;
+        char verr[128];
+        check(dpi_verdict_match(e, &f, NULL, &hi, NULL, 120, &v, verr,
+                                sizeof(verr)) == 0 && v.action == DPI_VERDICT_DROP &&
+              v.quarantine && strcmp(v.quarantine_ip, "10.0.0.9") == 0,
+              "sliced packet quarantines flow source");
+        json_free(e);
+
+        /* Truncated / malformed transport headers rejected without OOB */
+        uint8_t tcp_short[26] = { 0x45 };
+        tcp_short[9] = 6;
+        dpi_flow_t tf = f;
+        check(dpi_flow_l7_payload(tcp_short, sizeof(tcp_short), &tf,
+                                  &l7, &l7_len) == -1, "short tcp header rejected");
+        uint8_t bad_doff[40] = { 0x45 };
+        bad_doff[9] = 6;
+        bad_doff[20 + 12] = 0x10; /* doff 16 < 20 */
+        check(dpi_flow_l7_payload(bad_doff, sizeof(bad_doff), &tf,
+                                  &l7, &l7_len) == -1, "doff < 20 rejected");
+        bad_doff[20 + 12] = 0xF0; /* doff 60 beyond 40-byte packet */
+        check(dpi_flow_l7_payload(bad_doff, sizeof(bad_doff), &tf,
+                                  &l7, &l7_len) == -1, "doff beyond packet rejected");
+
+        /* IPv4 + UDP DNS query */
+        uint8_t dq[] = { 0x12,0x34, 0x01,0x00, 0x00,0x01, 0x00,0x00,
+                         0x00,0x00, 0x00,0x00,
+                         2,'c','2', 7,'e','x','a','m','p','l','e',
+                         3,'c','o','m', 0, 0x00,0x01, 0x00,0x01 };
+        uint8_t upkt[128];
+        memset(upkt, 0, sizeof(upkt));
+        upkt[0] = 0x45; upkt[9] = 17;
+        upkt[12] = 10; upkt[15] = 9;
+        size_t udp_off = 20 + 8;
+        memcpy(upkt + udp_off, dq, sizeof(dq));
+        size_t ulen = udp_off + sizeof(dq);
+        dpi_flow_t uf;
+        check(dpi_flow_from_packet(upkt, ulen, &uf) == 0 && uf.proto == 17,
+              "udp flow parsed");
+        check(dpi_flow_l7_payload(upkt, ulen, &uf, &l7, &l7_len) == 0 &&
+              l7 == upkt + 28 && l7_len == sizeof(dq), "udp l7 slice offset");
+        dns_info_t di;
+        check(dissect_dns_query(l7, l7_len, &di) == 0 &&
+              strcmp(di.qname, "c2.example.com") == 0, "dns dissected from l7 slice");
+
+        /* IPv6 with hop-by-hop extension header + TCP */
+        uint8_t p6[160];
+        memset(p6, 0, sizeof(p6));
+        p6[0] = 0x60; p6[6] = 0; /* next header: hop-by-hop */
+        p6[40] = 6; p6[41] = 0;  /* Hdr Ext Len 0 -> 8 bytes total, then TCP */
+        p6[48] = 0x30; p6[49] = 0x39; /* sport 12345 */
+        p6[50] = 0x01; p6[51] = 0xbb; /* dport 443 */
+        p6[48 + 12] = 0x50;      /* tcp data offset 20 */
+        memcpy(p6 + 48 + 20, req, rlen);
+        size_t p6len = 48 + 20 + rlen;
+        dpi_flow_t f6;
+        check(dpi_flow_from_packet(p6, p6len, &f6) == 0 &&
+              f6.proto == 6 && f6.sport == 12345 && f6.dport == 443,
+              "v6 ext flow parsed (ports past ext header)");
+        check(dpi_flow_l7_payload(p6, p6len, &f6, &l7, &l7_len) == 0 &&
+              l7 == p6 + 68 && l7_len == rlen, "v6 ext l7 slice skips ext header");
+
+        check(dpi_flow_l7_payload(NULL, 10, &f, &l7, &l7_len) == -1, "NULL pkt");
+        check(dpi_flow_l7_payload(pkt, plen, NULL, &l7, &l7_len) == -1, "NULL flow");
+    }
+
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

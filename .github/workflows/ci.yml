@@ -46,6 +46,28 @@ jobs:
             echo "node not available; skipping JS syntax check"
           fi
 
+  dpi-build:
+    name: DPI build (ENABLE_DPI=ON)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libmariadb-dev libssl-dev \
+            libnetfilter-queue-dev libmnl-dev
+
+      - name: Configure
+        run: cmake -S . -B build-dpi -DCMAKE_BUILD_TYPE=Release -DENABLE_DPI=ON
+
+      - name: Build
+        run: cmake --build build-dpi -j"$(nproc)"
+
+      - name: Unit tests
+        run: ctest --test-dir build-dpi --output-on-failure
+
   sanitizers:
     name: Sanitizers (ASan + TSan)
     runs-on: ubuntu-latest

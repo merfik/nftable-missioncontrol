@@ -10,7 +10,9 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "control.h"
@@ -194,6 +196,63 @@ int main(void) {
     check(!watchdog_is_stale(100, 150, 50), "fresh epoch not stale");
     check(watchdog_is_stale(100, 151, 50), "aged epoch stale");
     check(!watchdog_is_stale(100, 1000, 0), "timeout 0 disables");
+    check(!watchdog_epochs_stale(100, 100, 1, 140, 50), "both epochs fresh");
+    check(watchdog_epochs_stale(100, 140, 1, 160, 50), "control epoch stale trips");
+    check(watchdog_epochs_stale(150, 100, 1, 160, 50),
+          "worker epoch stale trips when worker enabled");
+    check(!watchdog_epochs_stale(150, 100, 0, 160, 50),
+          "worker epoch ignored when worker disabled");
+    check(!watchdog_epochs_stale(100, 100, 1, 1000, 0), "timeout 0 disables both");
+
+    /* watchdog_beep / watchdog_worker_beep update their own epoch only */
+    {
+        watchdog_t wd;
+        watchdog_init(&wd, 5000);
+        long long c0 = atomic_load(&wd.last_beep_ms);
+        struct timespec ts = { 0, 20 * 1000 * 1000 };
+        nanosleep(&ts, NULL);
+        watchdog_worker_beep(&wd);
+        check(atomic_load(&wd.last_beep_ms) == c0 &&
+              atomic_load(&wd.worker_beep_ms) >= c0,
+              "worker beep touches only the worker epoch");
+        watchdog_worker_enable(&wd, 1);
+        check(atomic_load(&wd.worker_enabled) == 1, "worker epoch enabled");
+        watchdog_worker_enable(&wd, 0);
+        check(atomic_load(&wd.worker_enabled) == 0, "worker epoch disabled");
+    }
+
+    /* ---------- systemd notify ($NOTIFY_SOCKET datagram protocol) ---------- */
+    {
+        unsetenv("NOTIFY_SOCKET");
+        check(systemd_notify("READY=1") == 0, "no NOTIFY_SOCKET: no-op success");
+        setenv("NOTIFY_SOCKET", "", 1);
+        check(systemd_notify("READY=1") == 0, "empty NOTIFY_SOCKET: no-op success");
+
+        struct sockaddr_un naddr;
+        char npath[sizeof(naddr.sun_path)];
+        snprintf(npath, sizeof(npath), "/tmp/nftmc-dpi-ntf-%d.sock", (int)getpid());
+        unlink(npath);
+        int nfd = socket(AF_UNIX, SOCK_DGRAM, 0);
+        memset(&naddr, 0, sizeof(naddr));
+        naddr.sun_family = AF_UNIX;
+        memcpy(naddr.sun_path, npath, strlen(npath) + 1);
+        check(nfd >= 0 && bind(nfd, (struct sockaddr *)&naddr, sizeof(naddr)) == 0,
+              "notify receiver socket bound");
+        struct timeval tv = { 1, 0 };
+        setsockopt(nfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setenv("NOTIFY_SOCKET", npath, 1);
+        check(systemd_notify("READY=1") == 0, "READY=1 sent");
+        char nbuf[64];
+        ssize_t nn = recv(nfd, nbuf, sizeof(nbuf), 0);
+        check(nn == 7 && memcmp(nbuf, "READY=1", 7) == 0, "receiver got READY=1");
+        check(systemd_notify("WATCHDOG=1") == 0, "WATCHDOG=1 sent");
+        nn = recv(nfd, nbuf, sizeof(nbuf), 0);
+        check(nn == 10 && memcmp(nbuf, "WATCHDOG=1", 10) == 0,
+              "receiver got WATCHDOG=1");
+        unsetenv("NOTIFY_SOCKET");
+        close(nfd);
+        unlink(npath);
+    }
 
     /* ---------- control server over a real socket ---------- */
     {
@@ -326,7 +385,10 @@ int main(void) {
             json_free(r);
 
             /* heartbeat tick */
+            long long before_tick = atomic_load(&wd.last_beep_ms);
             control_heartbeat_tick(cs);
+            check(atomic_load(&wd.last_beep_ms) >= before_tick,
+                  "heartbeat tick beeps the control liveness epoch");
             r = client_recv_json(fd);
             check(r && json_object_get(r, "heartbeat") != NULL, "heartbeat received");
             if (r) {
@@ -379,6 +441,48 @@ int main(void) {
         check(access(sock_path, F_OK) != 0, "socket unlinked on stop");
         json_free(doc);
         policy_store_free(&store);
+    }
+
+    /* Idle daemon liveness: with heartbeat emission disabled (interval 0) and
+       no client requests, the periodic tick thread must still keep the
+       control liveness epoch fresh (otherwise the watchdog self-kills an
+       idle-but-healthy daemon). */
+    {
+        char spath[128];
+        snprintf(spath, sizeof(spath), "/tmp/nftmc-dpi-idle-%d.sock", (int)getpid());
+        unlink(spath);
+        policy_store_t store2;
+        policy_store_init(&store2, "");
+        watchdog_t wd2;
+        watchdog_init(&wd2, 1000); /* step = min(max(1000/3,50)) -> ~333ms */
+        control_config_t cc2 = {
+            .socket_path = spath,
+            .proto_version = 1,
+            .daemon_version = "idle-test",
+            .heartbeat_interval_ms = 0,
+            .store = &store2,
+            .watchdog = &wd2,
+        };
+        char err2[128] = "";
+        control_server_t *cs2 = control_start(&cc2, err2, sizeof(err2));
+        check(cs2 != NULL, "idle control server started");
+        if (cs2) {
+            long long init_beep = atomic_load(&wd2.last_beep_ms);
+            struct timespec ts = { 0, 650 * 1000 * 1000 };
+            nanosleep(&ts, NULL);
+            check(atomic_load(&wd2.last_beep_ms) > init_beep,
+                  "idle control epoch is beeped periodically without requests");
+            long long age = watchdog_monotonic_ms() -
+                            atomic_load(&wd2.last_beep_ms);
+            check(age < 450, "idle control epoch stays fresh without requests");
+            check(!watchdog_epochs_stale(atomic_load(&wd2.last_beep_ms),
+                                         atomic_load(&wd2.worker_beep_ms),
+                                         0, watchdog_monotonic_ms(), 1000),
+                  "idle daemon is not considered stale");
+            control_stop(cs2); /* must also return promptly */
+        }
+        policy_store_free(&store2);
+        unlink(spath);
     }
 
     unlink(pol_path);

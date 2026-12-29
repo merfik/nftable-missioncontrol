@@ -255,14 +255,22 @@ static int nfq_cb(struct nfq_q_handle *qh, struct nfgenmsg *nfmsg,
         memset(&tls, 0, sizeof(tls));
         memset(&http, 0, sizeof(http));
         memset(&dns, 0, sizeof(dns));
+        /* Dissectors take the L4 transport payload, NOT the IP header start:
+           slicing past IP (+extension) headers and the TCP/UDP header is
+           required or TLS/HTTP/DNS can never match. */
+        const uint8_t *l7 = NULL;
+        size_t l7_len = 0;
+        int have_l7 = flow_ok &&
+            dpi_flow_l7_payload(payload, (size_t)plen, &flow,
+                                &l7, &l7_len) == 0 && l7_len > 0;
         int have_tls = 0, have_http = 0, have_dns = 0;
-        if (plen > 5 && payload[0] == 0x16) /* TLS handshake record */
-            have_tls = dissect_tls_clienthello(payload, (size_t)plen, &tls) == 0;
-        if (flow_ok && flow.proto == 17 &&
+        if (have_l7 && flow.proto == 6 && l7[0] == 0x16) /* TLS handshake record */
+            have_tls = dissect_tls_clienthello(l7, l7_len, &tls) == 0;
+        if (have_l7 && flow.proto == 17 &&
             (flow.dport == 53 || flow.sport == 53))
-            have_dns = dissect_dns_query(payload, (size_t)plen, &dns) == 0;
-        if (!have_tls && plen > 0 && isalpha(payload[0]))
-            have_http = dissect_http1_request(payload, (size_t)plen, &http) == 0;
+            have_dns = dissect_dns_query(l7, l7_len, &dns) == 0;
+        if (!have_tls && have_l7 && flow.proto == 6 && isalpha(l7[0]))
+            have_http = dissect_http1_request(l7, l7_len, &http) == 0;
 
         dpi_verdict_t v;
         char err[160];
@@ -320,6 +328,7 @@ static void *worker_thread(void *arg) {
 
     worker_refresh_policy(w);
     while (!atomic_load_explicit(&w->stopping, memory_order_relaxed)) {
+        if (w->cfg.watchdog) watchdog_worker_beep(w->cfg.watchdog);
         struct pollfd pfds[2] = {
             { .fd = nfq_fd(w->h), .events = POLLIN, .revents = 0 },
             { .fd = w->wake[0], .events = POLLIN, .revents = 0 },
@@ -397,6 +406,7 @@ nfq_worker_t *nfq_worker_start(const nfq_config_t *cfg, char *err, size_t errcap
         free(w);
         return NULL;
     }
+    if (w->cfg.watchdog) watchdog_worker_enable(w->cfg.watchdog, 1);
     return w;
 }
 
@@ -407,6 +417,7 @@ void nfq_worker_stop(nfq_worker_t *w) {
     ssize_t ignored = write(w->wake[1], &b, 1);
     (void)ignored;
     pthread_join(w->tid, NULL);
+    if (w->cfg.watchdog) watchdog_worker_enable(w->cfg.watchdog, 0);
 
     pthread_mutex_lock(&w->lock);
     while (w->bindings) {

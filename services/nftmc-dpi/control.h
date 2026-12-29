@@ -45,7 +45,7 @@ typedef struct {
     const char *daemon_version;   /* reported by hello */
     long heartbeat_interval_ms;   /* 0 => no emitter thread (tests tick manually) */
     policy_store_t *store;
-    watchdog_t *watchdog;         /* optional; beeped on every request */
+    watchdog_t *watchdog;         /* optional; beeped on requests + heartbeat ticks */
 } control_config_t;
 
 control_server_t *control_start(const control_config_t *cfg, char *err, size_t errcap);

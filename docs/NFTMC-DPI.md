@@ -42,21 +42,45 @@ nftmc-api (apply)                        nftmc-dpi
   libnetfilter_queue exposes `NFQA_MARK`, not the ct mark), runs the
   dissectors (TLS ClientHello SNI/ALPN/JA4, HTTP/1.1, DNS — plaintext/
   metadata only; decryption is Milestone 3) and issues kernel verdicts
-  (`NF_ACCEPT` / `NF_DROP`). Every l7_match statement of an entry must match
+  (`NF_ACCEPT` / `NF_DROP`). Queued packet bodies start at the IP header, so
+  `dpi_flow_l7_payload()` slices past the IPv4 header (IHL, options) or IPv6
+  header + extension headers and the TCP data offset / 8-byte UDP header
+  before feeding the dissectors. Every l7_match statement of an entry must match
   (AND); undissected protocols fail open. Quarantine verdicts are pushed to
   the API over the control connection; the API inserts timed elements into
   the system-owned `@dpi_quarantine4/6` sets (schema v16) with their own
   audit trail. `queue_overflow`/`queue_fail_open` config controls what a full
   queue does (see below). TPROXY-steered flows are not queued — they reach
   the Milestone 3 reverse proxy directly.
-- **Self-watchdog (fail-open hardening).** `queue … bypass` only fails open
-  when *nothing* is bound to the queue — a hung-but-bound daemon still stalls
-  traffic. The daemon beeps a monotonic epoch from its main loop, control
-  handlers and heartbeat emitter; the watchdog thread exits the process
-  (`_exit(70)`) when the epoch goes stale (`watchdog_timeout_ms`), so systemd
-  (`Restart=always`) brings a fresh daemon up and the queue unbinds — traffic
-  fails open again. The API-side heartbeat liveness (stale heartbeat on the
-  persistent session) complements this from the control plane.
+- **Liveness watchdog & fail-open (stop and hang).** `queue … bypass` only
+  fails open when *nothing* is bound to the queue — a hung-but-bound daemon
+  still holds queued packets. Two monotonic liveness epochs are tracked: the
+  control loop (beeped by the periodic tick thread every
+  `min(heartbeat_interval_ms, watchdog_timeout_ms/3)` regardless of client
+  requests, and on requests) and an enabled NFQUEUE worker loop (beeped on
+  each poll iteration).
+  - *Internal self-watchdog*: `watchdog_thread` checks both epochs every
+    `watchdog_timeout_ms/2` and calls `_exit(70)` if either is stale
+    (`watchdog_timeout_ms`).
+  - *External systemd watchdog*: the unit sets `Type=notify` and
+    `WatchdogSec=20s` (`WatchdogSignal=SIGKILL`). The daemon emits `READY=1`
+    after the control socket and NFQUEUE worker are up, and
+    `watchdog_thread` sends `WATCHDOG=1` to `$NOTIFY_SOCKET` every
+    `watchdog_timeout_ms/2` while epochs are fresh. A whole-process freeze or
+    `SIGSTOP` stops those datagrams too, so systemd SIGKILLs the frozen daemon
+    within `WatchdogSec` even though no thread inside it can run.
+  - *Fail-open on unbind and overload*: SIGTERM/SIGINT are blocked before any
+    thread is spawned so `sigwait()` performs clean shutdown (worker
+    unbind + socket close); SIGKILL (stop or external watchdog) closes the
+    NFQUEUE netlink socket in the kernel. With `queue … bypass` in the
+    steering rule, once unbound, new packets bypass the queue immediately
+    (no new-connection loss). While a daemon is hung-but-still-bound (before
+    the watchdog kills it), `queue_maxlen` + `NFQA_CFG_F_FAIL_OPEN`
+    (`queue_fail_open=1`, default) accept new packets as soon as the queue
+    fills, bounding in-flight queueing delay/loss to at most `queue_maxlen`
+    packets (which may be dropped on forced unbind) plus the `WatchdogSec`
+    detection window. The API-side heartbeat liveness (stale heartbeat on
+    the persistent session) complements this from the control plane.
 
 ## Deployment
 
@@ -79,7 +103,7 @@ traffic with steering rules nothing can execute.
 | `control_socket` | `/run/nftmc-dpi/control.sock` | AF_UNIX control socket |
 | `policy_file` | `/var/lib/nftmc/dpi/dpi_policy.json` | startup policy artifact |
 | `heartbeat_interval_ms` | `5000` | heartbeat cadence on open connections |
-| `watchdog_timeout_ms` | `10000` | self-watchdog stale threshold |
+| `watchdog_timeout_ms` | `10000` | liveness epoch stale threshold (keep `WatchdogSec` >= ~4x its half, i.e. >= ~2x `watchdog_timeout_ms`) |
 | `proto_version` | `1` | protocol version reported in hello |
 | `queue_maxlen` | `5000` | kernel queue length limit (packets per queue) |
 | `queue_fail_open` | `1` | 1: a full queue accepts (fail-open); 0: drops (roadmap drop policy) |
