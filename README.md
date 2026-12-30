@@ -51,7 +51,7 @@ ADMIN_PASSWORD='...' sudo -E ./deploy/install.sh --role main --yes
 
 ## Social preview
 
-![nftable-missioncontrol social preview](https://github.com/merfik/nftable-missioncontrol/raw/v2.0.1/docs/images/nftmc-social-preview.jpeg)
+![nftable-missioncontrol social preview](https://raw.githubusercontent.com/merfik/nftable-missioncontrol/main/docs/images/nftmc-social-preview.jpeg)
 
 Share card for announcements (1280×640). Source: [launch/make-social-preview.py](/opt/nft/launch/make-social-preview.py).
 
