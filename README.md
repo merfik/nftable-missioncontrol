@@ -8,7 +8,7 @@
 
 **Production-grade nftables firewall control plane.** Manage nftables rules and multi-node clusters through a hardened, vanilla-JS web interface, with optional next-generation DPI/NFQUEUE metadata inspection. Built for Debian 13 (Trixie) with security-first architecture.
 
-**Current release: [v2.0.1](https://github.com/merfik/nftable-missioncontrol/releases/tag/v2.0.1)** · [CHANGELOG.md](CHANGELOG.md) · [docs/NFTMC-DPI.md](docs/NFTMC-DPI.md)
+**Current release: [v2.0.2](https://github.com/merfik/nftable-missioncontrol/releases/tag/v2.0.2)** · [CHANGELOG.md](CHANGELOG.md) · [docs/NFTMC-DPI.md](docs/NFTMC-DPI.md)
 
 ---
 

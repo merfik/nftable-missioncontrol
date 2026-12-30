@@ -26,8 +26,8 @@ agent and no inbound connection from a node to the panel. See
 ## Quick start
 
 ```bash
-tar -xzf nftable-missioncontrol-2.0.1.tar.gz
-cd nftable-missioncontrol-2.0.1
+tar -xzf nftable-missioncontrol-2.0.2.tar.gz
+cd nftable-missioncontrol-2.0.2
 
 # Control panel
 sudo ./deploy/install.sh --role main --yes
