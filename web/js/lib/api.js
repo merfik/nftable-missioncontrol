@@ -27,7 +27,7 @@ function isLocalPath(path) {
     path.startsWith('/approvals') || path.startsWith('/approval-policies') ||
     path.startsWith('/alerts') || path.startsWith('/alert-channels') ||
     path.startsWith('/alert-rules') || path.startsWith('/replication') ||
-    path.startsWith('/feeds') ||
+    path.startsWith('/feeds') || path.startsWith('/dpi') ||
     /^\/users\/\d+\/bindings/.test(path);
 }
 
@@ -199,6 +199,19 @@ export const api = {
   },
   audit: {
     list: (limit = 100) => api.get(`/audit?limit=${limit}`),
+  },
+
+  // DPI application detection & app-profile policy (M3).
+  dpi: {
+    apps: () => api.get('/dpi/apps'),
+    appFlows: (appProto) => api.get(`/dpi/apps/${encodeURIComponent(appProto)}/flows`),
+    appProfiles: {
+      list: () => api.get('/dpi/app-profiles'),
+      create: (data) => api.post('/dpi/app-profiles', data),
+      get: (id) => api.get(`/dpi/app-profiles/${id}`),
+      update: (id, data) => api.put(`/dpi/app-profiles/${id}`, data),
+      delete: (id) => api.delete(`/dpi/app-profiles/${id}`),
+    },
   },
 
   cluster: {

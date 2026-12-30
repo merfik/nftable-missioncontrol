@@ -12,6 +12,7 @@ import { AlertsModule } from './modules/alerts.js';
 import { UsersModule } from './modules/users.js';
 import { AuditModule } from './modules/audit.js';
 import { FeedsModule } from './modules/feeds.js';
+import { DPIModule } from './modules/dpi.js';
 import { api, getToken, setToken, getServer, setServer } from './lib/api.js';
 import { ui } from './lib/ui.js';
 
@@ -29,6 +30,7 @@ const modules = {
   users: new UsersModule(api),
   audit: new AuditModule(api),
   feeds: new FeedsModule(api),
+  dpi: new DPIModule(api),
 };
 
 let currentModule = null;
@@ -57,6 +59,8 @@ function setUserLabel(me) {
   /* Feed configuration is admin-only; hide the tab for everyone else. */
   const feedsTab = document.querySelector('.tab[data-tab="feeds"]');
   if (feedsTab) feedsTab.classList.toggle('hidden', !me || me.role !== 'admin');
+  const dpiTab = document.querySelector('.tab[data-tab="dpi"]');
+  if (dpiTab) dpiTab.classList.toggle('hidden', !me || me.role !== 'admin');
 }
 
 async function init() {
