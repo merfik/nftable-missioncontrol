@@ -194,6 +194,8 @@ MIGRATIONS=(
     migrate_v14_audit_hash_chain.sql
     migrate_v15_sessions_hashed_tokens.sql
     migrate_v16_dpi_system_sets.sql
+    migrate_v17_dpi_flow_verdicts.sql
+    migrate_v18_dpi_app_profiles.sql
 )
 for migration in "${MIGRATIONS[@]}"; do
     APPLIED=$(mariadb -u root nftmc -N -B -e \

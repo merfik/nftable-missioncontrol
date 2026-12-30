@@ -355,6 +355,27 @@ static int validate_quarantine(const json_value_t *st, char *err, size_t errcap)
     return 1;
 }
 
+static int validate_app_match(const json_value_t *st, char *err, size_t errcap) {
+    static const char *allowed[] = {"type", "app_proto", "action", NULL};
+    static const char *required[] = {"type", "app_proto", "action", NULL};
+    static const char *actions[] = {"allow", "drop", "reject", NULL};
+
+    if (!keys_present(st, required, err, errcap)) return 0;
+    if (!keys_allowed(st, allowed, err, errcap)) return 0;
+
+    const char *app_proto = json_get_string((json_value_t *)st, "app_proto", NULL);
+    if (!app_proto) { dpi_err(err, errcap, "\"app_proto\" must be a string"); return 0; }
+    if (!utf8_ok(app_proto)) { dpi_err(err, errcap, "\"app_proto\" is not valid UTF-8"); return 0; }
+    if (!valid_token(app_proto, DPI_TOKEN_MAX)) {
+        dpi_err(err, errcap,
+                "\"app_proto\" must be an [A-Za-z0-9_.-] token (max %d)", DPI_TOKEN_MAX);
+        return 0;
+    }
+
+    if (!check_enum(st, "action", actions, err, errcap)) return 0;
+    return 1;
+}
+
 /* ---------- public API ---------- */
 
 int nftmc_ast_stmt_is_v2(const json_value_t *stmt) {
@@ -364,7 +385,8 @@ int nftmc_ast_stmt_is_v2(const json_value_t *stmt) {
     return strcmp(type, "dpi") == 0 ||
            strcmp(type, "tls_inspect") == 0 ||
            strcmp(type, "l7_match") == 0 ||
-           strcmp(type, "quarantine") == 0;
+           strcmp(type, "quarantine") == 0 ||
+           strcmp(type, "app_match") == 0;
 }
 
 int nftmc_ast_rule_has_v2(const json_value_t *rule) {
@@ -397,7 +419,8 @@ int nftmc_dpi_validate_stmt(const json_value_t *stmt, char *err, size_t errcap) 
     if (strcmp(type, "dpi") == 0) rc = validate_dpi(stmt, err, errcap);
     else if (strcmp(type, "tls_inspect") == 0) rc = validate_tls_inspect(stmt, err, errcap);
     else if (strcmp(type, "l7_match") == 0) rc = validate_l7_match(stmt, err, errcap);
-    else rc = validate_quarantine(stmt, err, errcap);
+    else if (strcmp(type, "quarantine") == 0) rc = validate_quarantine(stmt, err, errcap);
+    else rc = validate_app_match(stmt, err, errcap);
     return rc != 0 ? AST_OK : AST_ERR_INVALID;
 }
 
@@ -677,7 +700,8 @@ int dpi_render_rule_split(json_value_t *rule, unsigned long long steer_mark,
         }
 
         const char *type = json_get_string(st, "type", NULL);
-        if (strcmp(type, "dpi") != 0) continue; /* userspace-only: no kernel text */
+        if (strcmp(type, "dpi") != 0 && strcmp(type, "app_match") != 0)
+            continue; /* userspace-only: no kernel text */
 
         if (steer_mark == 0 || steer_mark < NFTMC_DPI_MARK_MIN ||
             steer_mark > NFTMC_DPI_MARK_MAX) {
@@ -695,9 +719,18 @@ int dpi_render_rule_split(json_value_t *rule, unsigned long long steer_mark,
         }
 
         char frag[320];
+        int is_app_match = strcmp(type, "app_match") == 0;
         const char *mode = json_get_string(st, "mode", NULL);
         int is_queue = strcmp(mode, "queue") == 0;
-        if (is_queue) {
+        if (is_app_match) {
+            /* Application-based match: steer the flow into NFQUEUE 0 so the
+               nftmc-dpi daemon can inspect it with nDPI and enforce the app
+               profile from dpi_app_profiles (allow/drop/reject). Queue 0 is
+               the default app-based steering queue. */
+            snprintf(frag, sizeof(frag),
+                     "ct mark set 0x%08X meta mark set 0x%08X queue num 0 bypass",
+                     (unsigned)steer_mark, (unsigned)steer_mark);
+        } else if (is_queue) {
             /* The steering id rides in BOTH marks: `ct mark` per the roadmap
                (conntrack-visible for M3+ consumers) and `meta mark` — the
                channel the nftmc-dpi daemon can actually read off a queued

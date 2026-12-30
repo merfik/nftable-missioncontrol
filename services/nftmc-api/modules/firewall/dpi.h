@@ -43,6 +43,14 @@
  *       Quarantine action (userspace enforcement; the set is system-owned from
  *       Milestone 2 on). target is host|flow, action is drop|mark, `set` is a
  *       valid nft identifier.
+ *   {"type":"app_match","app_proto":"http","action":"allow|drop|reject"}
+ *       Application-based match (userspace enforcement; Milestone 3).
+ *       `app_proto` is an nDPI-detected protocol name (http, https, tls, ssh,
+ *       dns, …). `action` is allow|drop|reject. Matches flows whose nDPI
+ *       classifier assigned the given protocol; the nftmc-dpi daemon enforces
+ *       per-app profiles from the dpi_app_profiles table (insert/allow,
+ *       drop/reject). No kernel statements are emitted — the steering mark
+ *       still rides in the NFQUEUE path so the daemon can inspect the flow.
  *
  * Limits: strings are UTF-8 validated; tokens/patterns/values carry strict
  * charset and length caps (see dpi.c); regexes are capped at 512 bytes and
