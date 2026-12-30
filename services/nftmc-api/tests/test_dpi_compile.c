@@ -289,7 +289,7 @@ int main(void) {
         expect_true(!dpi_policy_is_empty(&p1), "policy collected 3 entries");
 
         char *j1 = NULL, *s1 = NULL, *j2 = NULL, *s2 = NULL;
-        expect_true(dpi_policy_finalize(&p1, &j1, &s1) == 0, "finalize p1");
+        expect_true(dpi_policy_finalize(&p1, NULL, 0, &j1, &s1) == 0, "finalize p1");
         /* second, independent pass -> identical bytes (determinism) */
         dpi_policy_init(&p2, 1);
         for (int i = 0; i < 3; i++) {
@@ -304,7 +304,7 @@ int main(void) {
             }
             json_free(r);
         }
-        expect_true(dpi_policy_finalize(&p2, &j2, &s2) == 0, "finalize p2");
+        expect_true(dpi_policy_finalize(&p2, NULL, 0, &j2, &s2) == 0, "finalize p2");
         expect_true(j1 && j2 && strcmp(j1, j2) == 0, "policy JSON deterministic");
         expect_true(s1 && s2 && strcmp(s1, s2) == 0, "checksum deterministic");
 
@@ -321,6 +321,9 @@ int main(void) {
                             json_number(json_get_number(doc, "count", -1)));
             json_value_t *rules_v = json_object_get(doc, "rules");
             json_object_set(proj, "rules", rules_v ? json_clone(rules_v) : json_array());
+            json_value_t *profiles_v = json_object_get(doc, "app_profiles");
+            json_object_set(proj, "app_profiles",
+                            profiles_v ? json_clone(profiles_v) : json_array());
             char *base = json_stringify(proj, 0);
             char sha[65];
             nftmc_sha256_hex(base, strlen(base), sha, sizeof(sha));
@@ -352,7 +355,7 @@ int main(void) {
         dpi_policy_init(&pe, 1);
         expect_true(dpi_policy_is_empty(&pe), "fresh policy is empty");
         char *je = NULL, *se = NULL;
-        expect_true(dpi_policy_finalize(&pe, &je, &se) == 0, "finalize empty policy");
+        expect_true(dpi_policy_finalize(&pe, NULL, 0, &je, &se) == 0, "finalize empty policy");
         if (je) {
             json_value_t *d = parse(je);
             expect_true(d && json_get_number(d, "count", -1) == 0,

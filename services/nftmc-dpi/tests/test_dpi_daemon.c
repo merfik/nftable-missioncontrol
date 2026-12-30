@@ -105,6 +105,7 @@ static json_value_t *make_policy(const char *mark, long long rule_id,
     json_array_push(rules, rule);
     json_object_set(doc, "rules", rules);
     json_object_set(doc, "count", json_number(1));
+    json_object_set(doc, "app_profiles", json_array());
     char sha[65];
     if (dpi_policy_checksum(doc, sha, sizeof(sha)) == 0)
         json_object_set(doc, "checksum", json_string(sha));

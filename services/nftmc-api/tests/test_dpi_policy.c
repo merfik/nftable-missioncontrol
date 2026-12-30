@@ -41,6 +41,7 @@ static json_value_t *make_doc(void) {
     json_array_push(rules, rule);
     json_object_set(doc, "rules", rules);
     json_object_set(doc, "count", json_number(1));
+    json_object_set(doc, "app_profiles", json_array());
     return doc;
 }
 
@@ -168,7 +169,7 @@ int main(void) {
         check(dpi_policy_add_entry(&p, entry) == 0, "entry added");
 
         char *j = NULL, *sha = NULL;
-        check(dpi_policy_finalize(&p, &j, &sha) == 0, "finalize");
+        check(dpi_policy_finalize(&p, NULL, 0, &j, &sha) == 0, "finalize");
         if (j) {
             char *perr = NULL;
             json_value_t *doc = json_parse(j, strlen(j), &perr);

@@ -73,6 +73,10 @@ struct nfq_worker {
     unsigned long long cached_gen;
     mark_entry_t *mark_index;
 
+    /* app profiles — refreshed from the policy artifact on generation change */
+    app_profile_t *app_profiles;
+    int app_profile_count;
+
     unsigned long long stats_pkts, stats_allowed, stats_dropped;
     unsigned long long stats_quarantined, stats_unmarked;
 };
@@ -215,6 +219,35 @@ static void worker_refresh_policy(nfq_worker_t *w) {
         syslog(LOG_INFO, "nftmc-dpi: bound NFQUEUE %d (maxlen %d, fail_open %d)",
                qnums[j], w->cfg.queue_maxlen, w->cfg.fail_open);
     }
+
+    /* Refresh app profiles from the policy artifact. */
+    app_profile_t *new_profiles = NULL;
+    int new_count = 0;
+    json_value_t *profiles = json_object_get(doc, "app_profiles");
+    if (profiles && profiles->type == JSON_ARRAY) {
+        new_profiles = calloc(profiles->data.array.count, sizeof(*new_profiles));
+        if (new_profiles) {
+            for (size_t i = 0; i < profiles->data.array.count; i++) {
+                json_value_t *pf = profiles->data.array.items[i];
+                if (!pf || pf->type != JSON_OBJECT) continue;
+                const char *ap = json_get_string(pf, "app_proto", NULL);
+                const char *ac = json_get_string(pf, "action", NULL);
+                if (!ap || !*ap || !ac || !*ac) continue;
+                if (new_count < 256) {
+                    snprintf(new_profiles[new_count].app_proto,
+                             sizeof(new_profiles[new_count].app_proto), "%s", ap);
+                    snprintf(new_profiles[new_count].action,
+                             sizeof(new_profiles[new_count].action), "%s", ac);
+                    new_count++;
+                }
+            }
+        }
+    }
+    free(w->app_profiles);
+    w->app_profiles = new_profiles;
+    w->app_profile_count = new_count;
+    if (new_count > 0)
+        syslog(LOG_INFO, "nftmc-dpi: loaded %d app profile(s)", new_count);
     pthread_mutex_unlock(&w->lock);
 }
 
@@ -223,6 +256,15 @@ static const mark_entry_t *mark_lookup(const nfq_worker_t *w,
     for (const mark_entry_t *me = w->mark_index; me; me = me->next)
         if (me->mark == mark) return me;
     return NULL;
+}
+
+const char *nfq_app_profile_lookup(const nfq_worker_t *w, const char *app_proto) {
+    if (!w || !app_proto) return NULL;
+    for (int i = 0; i < w->app_profile_count; i++) {
+        if (strcmp(w->app_profiles[i].app_proto, app_proto) == 0)
+            return w->app_profiles[i].action;
+    }
+    return NULL; /* fail-open: no profile */
 }
 
 /* ---------- packet callback (worker thread) ---------- */
@@ -350,6 +392,27 @@ static int nfq_cb(struct nfq_q_handle *qh, struct nfgenmsg *nfmsg,
                    "nftmc-dpi: flow app=%s confidence=%d mark=0x%08llX",
                    finfo.app_proto, finfo.confidence,
                    (unsigned long long)mark);
+
+            /* Enforce the app profile for the classified protocol.
+               Fail-open: no profile => keep the current verdict. */
+            const char *profile_action =
+                nfq_app_profile_lookup(w, finfo.app_proto);
+            if (profile_action) {
+                if (strcmp(profile_action, "drop") == 0 ||
+                    strcmp(profile_action, "reject") == 0) {
+                    verdict = NF_DROP;
+                    w->stats_dropped++;
+                    syslog(LOG_INFO,
+                           "nftmc-dpi: app profile %s -> drop mark=0x%08llX",
+                           finfo.app_proto, (unsigned long long)mark);
+                } else if (strcmp(profile_action, "allow") == 0 &&
+                           verdict == NF_ACCEPT) {
+                    w->stats_allowed++;
+                    syslog(LOG_INFO,
+                           "nftmc-dpi: app profile %s -> allow mark=0x%08llX",
+                           finfo.app_proto, (unsigned long long)mark);
+                }
+            }
         }
 #endif
     }
@@ -474,6 +537,9 @@ void nfq_worker_stop(nfq_worker_t *w) {
     w->mark_index = NULL;
     json_free(w->cached_doc);
     w->cached_doc = NULL;
+    free(w->app_profiles);
+    w->app_profiles = NULL;
+    w->app_profile_count = 0;
     nfq_close(w->h);
     close(w->wake[0]);
     close(w->wake[1]);

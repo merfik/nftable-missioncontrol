@@ -738,7 +738,7 @@ static int handle_apply(http_request_t *req, http_response_t *res, void *ud) {
     int dpi_nonempty = 0;
     if (dpi_policy) {
         dpi_nonempty = !dpi_policy_is_empty(dpi_policy);
-        if (dpi_policy_finalize(dpi_policy, &dpi_json, &dpi_sha) != 0) {
+        if (dpi_policy_finalize(dpi_policy, pool, tid, &dpi_json, &dpi_sha) != 0) {
             free(dpi_json); dpi_json = NULL;
             free(dpi_sha); dpi_sha = NULL;
         }

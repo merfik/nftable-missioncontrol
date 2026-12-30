@@ -40,11 +40,21 @@ typedef struct {
     long quarantine_timeout;    /* quarantine element timeout, seconds */
 } nfq_config_t;
 
+/* One application enforcement profile from the policy artifact. */
+typedef struct {
+    char app_proto[64];   /* nDPI protocol: http, https, tls, ssh, dns, … */
+    char action[16];      /* allow | drop | reject */
+} app_profile_t;
+
 nfq_worker_t *nfq_worker_start(const nfq_config_t *cfg, char *err, size_t errcap);
 void nfq_worker_stop(nfq_worker_t *w);
 
 /* Bound queue count (diagnostics/tests). */
 int nfq_worker_queue_count(const nfq_worker_t *w);
+
+/* Look up the enforcement action for an app protocol. Returns "allow",
+ * "drop", "reject", or NULL when no profile matches (fail-open). */
+const char *nfq_app_profile_lookup(const nfq_worker_t *w, const char *app_proto);
 
 #endif /* NFTMC_DPI_NFQUEUE */
 #endif /* NFTMC_DPI_NFQUEUE_H */

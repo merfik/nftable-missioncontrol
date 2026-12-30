@@ -15,6 +15,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "nftmc_db.h"
+
 /*
  * AST v2 statement validation (ROADMAP-2.0 Milestone 1).
  *
@@ -593,19 +595,76 @@ void dpi_policy_free(dpi_policy_t *p) {
     p->empty = 1;
 }
 
-int dpi_policy_finalize(const dpi_policy_t *p, char **json_out, char **sha256_out) {
+int dpi_policy_finalize(const dpi_policy_t *p, db_pool_t *pool, int tenant_id,
+                        char **json_out, char **sha256_out) {
     if (!p || !json_out) return -1;
     if (sha256_out) *sha256_out = NULL;
 
     size_t count = p->rules ? p->rules->data.array.count : 0;
     json_value_t *doc = json_object();
     if (!doc) return -1;
-    /* Documented checksum projection: version, tenant_id, count, rules
-       (shared/c/nftmc_dpi_policy.h — the daemon verifies with the same code). */
+    /* Documented checksum projection: version, tenant_id, count, rules,
+       app_profiles (shared/c/nftmc_dpi_policy.h — the daemon verifies with
+       the same code). */
     json_object_set(doc, "version", json_number(1));
     json_object_set(doc, "tenant_id", json_number((double)p->tenant_id));
     json_object_set(doc, "count", json_number((double)count));
     json_object_set(doc, "rules", p->rules ? json_clone(p->rules) : json_array());
+
+    /* Load the tenant's app profiles and include them in the artifact so the
+       nftmc-dpi daemon can enforce allow/drop/reject per application. */
+    json_value_t *profiles = json_array();
+    if (profiles && pool) {
+        MYSQL *conn = db_pool_acquire(pool);
+        if (conn) {
+            MYSQL_STMT *stmt = db_prepare(conn,
+                "SELECT app_proto, action FROM dpi_app_profiles WHERE tenant_id=? "
+                "ORDER BY app_proto");
+            if (stmt) {
+                MYSQL_BIND bind[1];
+                memset(bind, 0, sizeof(bind));
+                my_bool is_null = 0;
+                bind[0].buffer_type = MYSQL_TYPE_LONG;
+                bind[0].buffer = &tenant_id;
+                bind[0].is_null = &is_null;
+                mysql_stmt_bind_param(stmt, bind);
+                if (mysql_stmt_execute(stmt) == 0) {
+                    MYSQL_BIND res_bind[2];
+                    char ap_buf[64] = {0};
+                    unsigned long ap_len = 0;
+                    char act_buf[16] = {0};
+                    unsigned long act_len = 0;
+                    my_bool ap_is_null = 0, act_is_null = 0;
+                    memset(res_bind, 0, sizeof(res_bind));
+                    res_bind[0].buffer_type = MYSQL_TYPE_STRING;
+                    res_bind[0].buffer = ap_buf;
+                    res_bind[0].buffer_length = sizeof(ap_buf) - 1;
+                    res_bind[0].length = &ap_len;
+                    res_bind[0].is_null = &ap_is_null;
+                    res_bind[1].buffer_type = MYSQL_TYPE_STRING;
+                    res_bind[1].buffer = act_buf;
+                    res_bind[1].buffer_length = sizeof(act_buf) - 1;
+                    res_bind[1].length = &act_len;
+                    res_bind[1].is_null = &act_is_null;
+                    mysql_stmt_bind_result(stmt, res_bind);
+                    while (mysql_stmt_fetch(stmt) == 0) {
+                        if (ap_is_null || act_is_null) continue;
+                        ap_buf[ap_len] = '\0';
+                        act_buf[act_len] = '\0';
+                        json_value_t *pf = json_object();
+                        if (pf) {
+                            json_object_set(pf, "app_proto", json_string(ap_buf));
+                            json_object_set(pf, "action", json_string(act_buf));
+                            json_array_push(profiles, pf);
+                        }
+                    }
+                }
+                mysql_stmt_close(stmt);
+            }
+            db_pool_release(pool, conn);
+        }
+    }
+    json_object_set(doc, "app_profiles", profiles ? profiles : json_array());
 
     char sha[65] = "";
     if (dpi_policy_checksum(doc, sha, sizeof(sha)) != 0) {

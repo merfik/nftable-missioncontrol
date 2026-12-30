@@ -15,7 +15,7 @@
  */
 
 static const char *const PROJECTION_KEYS[] = {
-    "version", "tenant_id", "count", "rules", NULL
+    "version", "tenant_id", "count", "rules", "app_profiles", NULL
 };
 
 json_value_t *dpi_policy_projection(const json_value_t *doc) {
@@ -158,6 +158,52 @@ int dpi_policy_validate_schema(const json_value_t *doc, char *err, size_t errcap
                 if (err && errcap)
                     snprintf(err, errcap, "rules[%zu].statements[%zu] must be an object with a type",
                              i, s);
+                return -1;
+            }
+        }
+    }
+
+    /* app_profiles (optional): [ {"app_proto":"http","action":"allow"} ] */
+    json_value_t *profiles = json_object_get((json_value_t *)doc, "app_profiles");
+    if (profiles) {
+        if (profiles->type != JSON_ARRAY) {
+            if (err && errcap)
+                snprintf(err, errcap, "app_profiles must be an array");
+            return -1;
+        }
+        static const char *const actions[] = {"allow","drop","reject",NULL};
+        for (size_t i = 0; i < profiles->data.array.count; i++) {
+            json_value_t *pf = profiles->data.array.items[i];
+            if (!pf || pf->type != JSON_OBJECT) {
+                if (err && errcap)
+                    snprintf(err, errcap, "app_profiles[%zu] is not an object", i);
+                return -1;
+            }
+            const char *ap = json_get_string(pf, "app_proto", NULL);
+            if (!ap || !*ap) {
+                if (err && errcap)
+                    snprintf(err, errcap, "app_profiles[%zu]: app_proto must be a string", i);
+                return -1;
+            }
+            if (strlen(ap) > 63) {
+                if (err && errcap)
+                    snprintf(err, errcap, "app_profiles[%zu]: app_proto too long (max 63)",
+                             i);
+                return -1;
+            }
+            const char *act = json_get_string(pf, "action", NULL);
+            if (!act) {
+                if (err && errcap)
+                    snprintf(err, errcap, "app_profiles[%zu]: missing action", i);
+                return -1;
+            }
+            int ok = 0;
+            for (int a = 0; actions[a]; a++) {
+                if (strcmp(act, actions[a]) == 0) { ok = 1; break; }
+            }
+            if (!ok) {
+                if (err && errcap)
+                    snprintf(err, errcap, "app_profiles[%zu]: action must be allow|drop|reject", i);
                 return -1;
             }
         }

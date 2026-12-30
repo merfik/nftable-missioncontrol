@@ -771,7 +771,7 @@ int nft_generate_dpi_policy(db_pool_t *pool, int tenant_id,
         return -1;
     }
     free(script);
-    int rc = dpi_policy_finalize(policy, json_out, sha256_out);
+    int rc = dpi_policy_finalize(policy, pool, tenant_id, json_out, sha256_out);
     dpi_policy_free(policy);
     free(policy);
     return rc;

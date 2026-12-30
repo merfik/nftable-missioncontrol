@@ -3,6 +3,7 @@
 #define NFTMC_DPI_H
 
 #include "ast.h"
+#include "nftmc_db.h"
 #include "nftmc_json.h"
 
 /*
@@ -174,11 +175,17 @@ int dpi_policy_add_entry(dpi_policy_t *p, json_value_t *entry);
 /*
  * Deterministic policy document + SHA-256 checksum (both caller-freed).
  * The checksum covers the document serialized with the keys
- * version, tenant_id, count, rules — in that order, checksum field excluded.
- * The projection/checksum code is shared with the nftmc-dpi daemon
- * (shared/c/nftmc_dpi_policy.h); consumers verify with dpi_policy_verify().
+ * version, tenant_id, count, rules, app_profiles — in that order, checksum
+ * field excluded. The projection/checksum code is shared with the nftmc-dpi
+ * daemon (shared/c/nftmc_dpi_policy.h); consumers verify with
+ * dpi_policy_verify().
+ *
+ * `pool`/`tenant_id` are used to load the tenant's app profiles
+ * (dpi_app_profiles table) and include them in the document so the nftmc-dpi
+ * daemon can enforce allow/drop/reject per application.
  */
-int dpi_policy_finalize(const dpi_policy_t *p, char **json_out, char **sha256_out);
+int dpi_policy_finalize(const dpi_policy_t *p, db_pool_t *pool, int tenant_id,
+                        char **json_out, char **sha256_out);
 
 void dpi_policy_free(dpi_policy_t *p);
 

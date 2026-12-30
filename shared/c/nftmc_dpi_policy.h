@@ -5,7 +5,7 @@
 #include "nftmc_json.h"
 
 /*
- * DPI policy artifact contract (ROADMAP-2.0 Milestones 1-2).
+ * DPI policy artifact contract (ROADMAP-2.0 Milestones 1-3).
  *
  * Single source of truth for the `dpi_policy.json` format shared by the
  * control plane (emitter: services/nftmc-api/modules/firewall/dpi.c) and the
@@ -16,13 +16,19 @@
  *     "tenant_id": N,
  *     "count": N,
  *     "rules": [ {"mark","rule_id","table","chain","chain_id","statements"} ],
+ *     "app_profiles": [ {"app_proto":"http","action":"allow"} ],
  *     "checksum": "<sha256 hex>"
  *   }
  *
  * The checksum covers the document serialized with the keys
- * version, tenant_id, count, rules — in that order, checksum field excluded.
- * JSON object key order is preserved by json_parse/json_stringify, so a
- * consumer verifies by rebuilding that projection from the parsed document.
+ * version, tenant_id, count, rules, app_profiles — in that order, checksum
+ * field excluded. JSON object key order is preserved by json_parse/
+ * json_stringify, so a consumer verifies by rebuilding that projection from
+ * the parsed document.
+ *
+ * `app_profiles` (Milestone 3): tenant-scoped application enforcement
+ * profiles. `app_proto` is an nDPI-detected protocol name; `action` is
+ * allow|drop|reject. The daemon enforces these on classified flows.
  */
 
 /*
