@@ -338,6 +338,9 @@ static void *preview_worker(void *arg) {
 
 static int handle_rollouts_list(http_request_t *req, http_response_t *res, void *ud) {
     db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     int tid = policy_tenant_id(req);
     MYSQL *conn = db_pool_acquire(pool);
     if (!conn) return http_response_text(res, 500, "DB unavailable");
@@ -357,6 +360,10 @@ static int handle_rollouts_list(http_request_t *req, http_response_t *res, void 
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) { json_free(rows); return http_response_text(res, 500, "DB query failed"); }
+    if (nftmc_list_result_apply(rows, &opts) != 0) {
+        json_free(rows);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, rows);
 }
 

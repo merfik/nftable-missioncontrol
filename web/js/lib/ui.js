@@ -66,4 +66,18 @@ export const ui = {
     document.body.appendChild(el);
     setTimeout(() => el.remove(), 3000);
   },
+
+  confirmModal(message, { confirmLabel = 'Confirm', danger = true } = {}) {
+    return new Promise(resolve => {
+      const html = `
+        <div class="form-group"><p class="confirm-msg">${escapeHtml(message)}</p></div>
+        <div class="modal-footer">
+          <button class="btn btn-ghost" data-confirm="cancel">Cancel</button>
+          <button class="btn btn-danger" data-confirm="ok">${escapeHtml(confirmLabel)}</button>
+        </div>`;
+      const modal = ui.showModal(ui.modal('Confirm', html, ''));
+      modal.querySelector('[data-confirm="cancel"]').onclick = () => { modal.remove(); resolve(false); };
+      modal.querySelector('[data-confirm="ok"]').onclick = () => { modal.remove(); resolve(true); };
+    });
+  },
 };

@@ -122,7 +122,7 @@ export class FeedsModule {
   }
 
   async removeAllowlist(id) {
-    if (!confirm('Delete allowlist entry?')) return;
+    if (!(await ui.confirmModal('Delete allowlist entry?'))) return;
     try {
       await this.api.feeds.removeAllowlist(id);
       await this.loadAllowlists();
@@ -147,7 +147,7 @@ export class FeedsModule {
   }
 
   async deleteFeed(id) {
-    if (!confirm('Delete feed and its revisions?')) return;
+    if (!(await ui.confirmModal('Delete feed and its revisions?'))) return;
     try {
       await this.api.feeds.delete(id);
       await this.loadFeeds();
@@ -285,7 +285,7 @@ export class FeedsModule {
         b.onclick = () => this.viewRevision(id, b.dataset.rev));
       body.querySelectorAll('[data-action="rollback-rev"]').forEach(b =>
         b.onclick = async () => {
-          if (!confirm(`Pin current revision to ${b.dataset.rev}?`)) return;
+          if (!(await ui.confirmModal(`Pin current revision to ${b.dataset.rev}?`))) return;
           try {
             await this.api.feeds.rollback(id, parseInt(b.dataset.rev));
             ui.toast('Revision pinned', 'success');

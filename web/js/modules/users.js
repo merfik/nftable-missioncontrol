@@ -94,7 +94,7 @@ export class UsersModule {
   }
 
   async deleteUser(dataset) {
-    if (!confirm(`Delete user ${dataset.name}?`)) return;
+    if (!(await ui.confirmModal(`Delete user ${dataset.name}?`))) return;
     try {
       await this.api.users.delete(dataset.id);
       ui.toast('User deleted', 'success');

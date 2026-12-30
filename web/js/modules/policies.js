@@ -280,21 +280,21 @@ export class PoliciesModule {
   }
 
   async deleteGroup(id) {
-    if (!confirm('Delete this group? Memberships are removed.')) return;
+    if (!(await ui.confirmModal('Delete this group? Memberships are removed.'))) return;
     await this.api.groups.remove(id);
     ui.toast('Group deleted', 'success');
     await this.loadGroups();
   }
 
   async deleteTag(id) {
-    if (!confirm('Delete this tag? It is removed from all servers.')) return;
+    if (!(await ui.confirmModal('Delete this tag? It is removed from all servers.'))) return;
     await this.api.tags.remove(id);
     ui.toast('Tag deleted', 'success');
     await this.loadTags();
   }
 
   async deleteTemplate(id) {
-    if (!confirm('Delete this template and all its versions?')) return;
+    if (!(await ui.confirmModal('Delete this template and all its versions?'))) return;
     await this.api.templates.remove(id);
     ui.toast('Template deleted', 'success');
     await this.loadTemplates();
@@ -575,7 +575,7 @@ export class PoliciesModule {
       abort: 'Abort this rollout? Pending targets are skipped.',
       rollback: 'Restore the previous firewall state on every applied target?',
     };
-    if (!confirm(messages[action])) return;
+    if (!(await ui.confirmModal(messages[action]))) return;
     ui.toast('Working…', 'info');
     const result = await this.api.rollouts[action](id);
     ui.toast(`${okMessage} (${result.status})`, 'success');

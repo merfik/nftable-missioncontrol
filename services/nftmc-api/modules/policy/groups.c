@@ -34,6 +34,9 @@ static int server_owned(db_pool_t *pool, int tenant_id, int server_id) {
 
 static int handle_groups_list(http_request_t *req, http_response_t *res, void *ud) {
     db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     int tid = policy_tenant_id(req);
     MYSQL *conn = db_pool_acquire(pool);
     if (!conn) return http_response_text(res, 500, "DB unavailable");
@@ -46,6 +49,10 @@ static int handle_groups_list(http_request_t *req, http_response_t *res, void *u
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) { json_free(rows); return http_response_text(res, 500, "DB query failed"); }
+    if (nftmc_list_result_apply(rows, &opts) != 0) {
+        json_free(rows);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, rows);
 }
 
@@ -150,6 +157,9 @@ static int handle_groups_delete(http_request_t *req, http_response_t *res, void 
 
 static int handle_group_servers_list(http_request_t *req, http_response_t *res, void *ud) {
     db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     int id;
     if (policy_parse_id(req->route_params[0], &id) != 0) return http_response_text(res, 400, "Invalid ID");
     int tid = policy_tenant_id(req);
@@ -165,6 +175,10 @@ static int handle_group_servers_list(http_request_t *req, http_response_t *res, 
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) { json_free(rows); return http_response_text(res, 500, "DB query failed"); }
+    if (nftmc_list_result_apply(rows, &opts) != 0) {
+        json_free(rows);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, rows);
 }
 
@@ -215,6 +229,9 @@ static int handle_group_servers_remove(http_request_t *req, http_response_t *res
 
 static int handle_tags_list(http_request_t *req, http_response_t *res, void *ud) {
     db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     int tid = policy_tenant_id(req);
     MYSQL *conn = db_pool_acquire(pool);
     if (!conn) return http_response_text(res, 500, "DB unavailable");
@@ -225,6 +242,10 @@ static int handle_tags_list(http_request_t *req, http_response_t *res, void *ud)
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) { json_free(rows); return http_response_text(res, 500, "DB query failed"); }
+    if (nftmc_list_result_apply(rows, &opts) != 0) {
+        json_free(rows);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, rows);
 }
 
@@ -305,6 +326,9 @@ static int handle_tags_delete(http_request_t *req, http_response_t *res, void *u
 
 static int handle_server_tags_get(http_request_t *req, http_response_t *res, void *ud) {
     db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     int id;
     if (policy_parse_id(req->route_params[0], &id) != 0) return http_response_text(res, 400, "Invalid ID");
     int tid = policy_tenant_id(req);
@@ -319,6 +343,10 @@ static int handle_server_tags_get(http_request_t *req, http_response_t *res, voi
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) { json_free(rows); return http_response_text(res, 500, "DB query failed"); }
+    if (nftmc_list_result_apply(rows, &opts) != 0) {
+        json_free(rows);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, rows);
 }
 

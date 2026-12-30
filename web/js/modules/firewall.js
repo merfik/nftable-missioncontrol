@@ -173,7 +173,7 @@ export class FirewallModule {
   }
 
   async deleteSet(id, name) {
-    if (!confirm(`Delete set ${name || id}?`)) return;
+    if (!(await ui.confirmModal(`Delete set ${name || id}?`))) return;
     try {
       await this.api.sets.delete(id);
       await this.loadSets(this.selectedTable);
@@ -294,7 +294,7 @@ export class FirewallModule {
     });
     body.querySelectorAll('[data-action="delete-element"]').forEach(b => {
       b.onclick = async () => {
-        if (!confirm('Delete element?')) return;
+        if (!(await ui.confirmModal('Delete element?'))) return;
         try {
           await this.api.sets.removeElement(setId, b.dataset.id);
           await this.refreshElementsModal(modal, setId);
@@ -552,16 +552,44 @@ export class FirewallModule {
     } catch (e) { ui.toast(e.message, 'danger'); }
   }
 
-  async deleteTable(id) { if (confirm('Delete table?')) { try { await this.api.tables.delete(id); await this.loadTables(); } catch (e) { ui.toast(e.message, 'danger'); } } }
-  async deleteChain(id) { if (confirm('Delete chain?')) { try { await this.api.chains.delete(id); await this.loadChains(this.selectedTable); } catch (e) { ui.toast(e.message, 'danger'); } } }
-  async deleteRule(id) { if (confirm('Delete rule?')) { try { await this.api.rules.delete(id); await this.loadRules(this.selectedChain); } catch (e) { ui.toast(e.message, 'danger'); } } }
+  async deleteTable(id) { if (await ui.confirmModal('Delete table?')) { try { await this.api.tables.delete(id); await this.loadTables(); } catch (e) { ui.toast(e.message, 'danger'); } } }
+  async deleteChain(id) { if (await ui.confirmModal('Delete chain?')) { try { await this.api.chains.delete(id); await this.loadChains(this.selectedTable); } catch (e) { ui.toast(e.message, 'danger'); } } }
+  async deleteRule(id) { if (await ui.confirmModal('Delete rule?')) { try { await this.api.rules.delete(id); await this.loadRules(this.selectedChain); } catch (e) { ui.toast(e.message, 'danger'); } } }
   
+  applySummaryText(result) {
+    if (!result) return 'Preview unavailable.';
+    const parts = [];
+    const s = result.summary || {};
+    if (typeof s.set_changes === 'number')
+      parts.push(`${s.set_changes} named set change${s.set_changes === 1 ? '' : 's'}`);
+    if (typeof s.script_lines === 'number')
+      parts.push(`${s.script_lines} rendered script line${s.script_lines === 1 ? '' : 's'}`);
+    if (!parts.length) {
+      const diffs = result.set_diffs || [];
+      if (diffs.length) parts.push(`${diffs.length} named set change${diffs.length === 1 ? '' : 's'}`);
+      const script = result.script || '';
+      if (script) parts.push(`${script.split('\n').filter(l => l.trim()).length} rendered script line(s)`);
+    }
+    return parts.length ? parts.join('; ') : 'No changes.';
+  }
+
   async apply(dryRun) {
     try {
-      const result = await this.api.firewall.apply(dryRun);
+      let result;
+      if (!dryRun) {
+        // Preview first so the confirmation can show a summary, then apply.
+        result = await this.api.firewall.apply(true);
+        const summary = this.applySummaryText(result);
+        if (!(await ui.confirmModal(`Apply the current ruleset? This will flush and reload managed tables.\n\n${summary}`))) return;
+        result = await this.api.firewall.apply(false);
+      } else {
+        result = await this.api.firewall.apply(true);
+      }
       if (dryRun) {
         const diffs = result.set_diffs || [];
-        const body = (diffs.length
+        const summary = this.applySummaryText(result);
+        const body = `<p class="confirm-msg">Summary: ${esc(summary)}</p>` +
+          (diffs.length
             ? `<h4>Named set changes</h4><pre class="code" style="max-height: 30vh; overflow: auto;">${esc(JSON.stringify(diffs, null, 2))}</pre>`
             : '') +
           `<h4>Rendered script</h4><pre class="code" style="max-height: 50vh; overflow: auto;">${esc(result.script || '')}</pre>`;
@@ -573,7 +601,7 @@ export class FirewallModule {
     } catch (e) { ui.toast(e.message, 'danger'); }
   }
   async backup() { try { await this.api.firewall.backup('/var/lib/nftmc/backup.nft'); ui.toast('Backup saved', 'success'); } catch (e) { ui.toast(e.message, 'danger'); } }
-  async restore() { if (confirm('Restore from backup?')) { try { await this.api.firewall.restore('/var/lib/nftmc/backup.nft'); ui.toast('Restored', 'success'); } catch (e) { ui.toast(e.message, 'danger'); } } }
+  async restore() { if (await ui.confirmModal('Restore from backup?')) { try { await this.api.firewall.restore('/var/lib/nftmc/backup.nft'); ui.toast('Restored', 'success'); } catch (e) { ui.toast(e.message, 'danger'); } } }
   
   destroy() {}
 }

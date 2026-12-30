@@ -45,6 +45,12 @@ function hideLogin() {
   document.getElementById('login-screen').classList.add('hidden');
 }
 
+/* Drop any module hash so an unauthenticated deep link (#/policies) no
+   longer advertises a module route when the login screen is shown. */
+function clearHashRoute() {
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+}
+
 function setUserLabel(me) {
   const el = document.getElementById('user-name');
   if (el) el.textContent = (me && me.username) || 'admin';
@@ -64,7 +70,7 @@ async function init() {
   setupLogin();
 
   window.addEventListener('hashchange', () => switchModule(location.hash.slice(1)));
-  window.addEventListener('nftmc:unauthorized', () => { authenticated = false; showLogin(); });
+  window.addEventListener('nftmc:unauthorized', () => { authenticated = false; clearHashRoute(); showLogin(); });
 
   if (!getToken()) {
     // No password session: a client certificate may still authenticate us.
@@ -76,6 +82,7 @@ async function init() {
       await loadServerOptions();
       await switchModule(location.hash.slice(1) || 'firewall');
     } catch {
+      clearHashRoute();
       showLogin();
     }
     return;
@@ -88,6 +95,7 @@ async function init() {
     await loadServerOptions();
     await switchModule(location.hash.slice(1) || 'firewall');
   } catch {
+    clearHashRoute();
     showLogin();
   }
 }

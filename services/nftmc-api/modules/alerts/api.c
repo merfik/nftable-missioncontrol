@@ -77,6 +77,9 @@ static int event_type_valid(const char *s) {
 
 static int handle_events_list(http_request_t *req, http_response_t *res, void *ud) {
     db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     int tid = tenant_id(req);
     const char *state = http_get_query_param(req->query, "state");
     if (state && *state && strcmp(state, "open") != 0 && strcmp(state, "ack") != 0 &&
@@ -94,18 +97,22 @@ static int handle_events_list(http_request_t *req, http_response_t *res, void *u
     json_value_t *rows = NULL;
     int rc;
     if (state && *state) {
-        snprintf(sql, sizeof(sql), "%s AND e.state=? ORDER BY e.id DESC LIMIT 200", base);
+        snprintf(sql, sizeof(sql), "%s AND e.state=? ORDER BY e.id DESC", base);
         stmt = db_prepare(conn, sql);
         char *sp = (char *)state;
         rc = stmt ? db_stmt_query(stmt, &rows, 1, &tid, 2, sp) : -1;
     } else {
-        snprintf(sql, sizeof(sql), "%s ORDER BY e.id DESC LIMIT 200", base);
+        snprintf(sql, sizeof(sql), "%s ORDER BY e.id DESC", base);
         stmt = db_prepare(conn, sql);
         rc = stmt ? db_stmt_query(stmt, &rows, 1, &tid) : -1;
     }
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) { json_free(rows); return http_response_text(res, 500, "DB query failed"); }
+    if (nftmc_list_result_apply(rows, &opts) != 0) {
+        json_free(rows);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, rows);
 }
 
@@ -190,6 +197,9 @@ static int handle_events_summary(http_request_t *req, http_response_t *res, void
 
 static int handle_channels_list(http_request_t *req, http_response_t *res, void *ud) {
     db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     int tid = tenant_id(req);
     MYSQL *conn = db_pool_acquire(pool);
     if (!conn) return http_response_text(res, 500, "DB unavailable");
@@ -201,6 +211,10 @@ static int handle_channels_list(http_request_t *req, http_response_t *res, void 
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) { json_free(rows); return http_response_text(res, 500, "DB query failed"); }
+    if (nftmc_list_result_apply(rows, &opts) != 0) {
+        json_free(rows);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, rows);
 }
 
@@ -351,6 +365,9 @@ static int handle_channels_test(http_request_t *req, http_response_t *res, void 
 
 static int handle_rules_list(http_request_t *req, http_response_t *res, void *ud) {
     db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     int tid = tenant_id(req);
     MYSQL *conn = db_pool_acquire(pool);
     if (!conn) return http_response_text(res, 500, "DB unavailable");
@@ -364,6 +381,10 @@ static int handle_rules_list(http_request_t *req, http_response_t *res, void *ud
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) { json_free(rows); return http_response_text(res, 500, "DB query failed"); }
+    if (nftmc_list_result_apply(rows, &opts) != 0) {
+        json_free(rows);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, rows);
 }
 

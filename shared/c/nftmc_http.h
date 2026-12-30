@@ -94,4 +94,15 @@ const char *http_get_header(http_request_t *req, const char *key);
 const char *http_get_query_param(const char *path, const char *key);
 int http_match_route(const char *pattern, const char *path, char **params, int *param_count);
 
+/* Pagination/search options shared by list endpoints (limit/offset/q query params). */
+typedef struct {
+    int limit;      /* default 100, clamped to [1,1000] */
+    int offset;     /* default 0, clamped to >= 0 */
+    char q[256];    /* search token, empty when absent */
+    int has_q;
+} nftmc_list_opts_t;
+
+int nftmc_list_opts_parse(const char *query, nftmc_list_opts_t *opts);
+int nftmc_list_result_apply(json_value_t *arr, const nftmc_list_opts_t *opts);
+
 #endif

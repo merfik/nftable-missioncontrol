@@ -11,8 +11,9 @@
 #define NET_CAPTURE_CAP 65536
 
 /* Run a fixed command without a shell, bounded by a hard timeout, and parse
-   its JSON array output. Errors degrade to an empty array (as before). */
-static int json_command_response(http_response_t *res, char *const argv[]) {
+   its JSON array output. Errors degrade to an empty array (as before).
+   Applies list pagination/search options (limit/offset/q) to the result. */
+static int json_command_response(http_request_t *req, http_response_t *res, char *const argv[]) {
     char *out = NULL;
     int code = -1;
     json_value_t *j = NULL;
@@ -26,19 +27,26 @@ static int json_command_response(http_response_t *res, char *const argv[]) {
         if (j) json_free(j);
         j = json_array();
     }
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
+    if (nftmc_list_result_apply(j, &opts) != 0) {
+        json_free(j);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, j);
 }
 
 static int handle_net_ifaces(http_request_t *req, http_response_t *res, void *ud) {
-    (void)req; (void)ud;
+    (void)ud;
     char *argv[] = { "ip", "-j", "addr", "show", NULL };
-    return json_command_response(res, argv);
+    return json_command_response(req, res, argv);
 }
 
 static int handle_net_routes(http_request_t *req, http_response_t *res, void *ud) {
-    (void)req; (void)ud;
+    (void)ud;
     char *argv[] = { "ip", "-j", "route", "show", NULL };
-    return json_command_response(res, argv);
+    return json_command_response(req, res, argv);
 }
 
 int network_register_routes(http_server_t *srv, db_pool_t *pool) {

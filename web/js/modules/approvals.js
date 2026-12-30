@@ -156,7 +156,7 @@ export class ApprovalsModule {
       </tr>`).join('')}</tbody></table></div>`;
     el.querySelectorAll('[data-del]').forEach((b) => {
       b.onclick = async () => {
-        if (!confirm('Delete this approval policy?')) return;
+        if (!(await ui.confirmModal('Delete this approval policy?'))) return;
         try {
           await this.api.approvals.removePolicy(b.dataset.del);
           ui.toast('Policy deleted', 'success');

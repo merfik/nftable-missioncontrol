@@ -244,6 +244,9 @@ static void free_cstr_array(char **arr, size_t n) {
 
 static int handle_sets_list(http_request_t *req, http_response_t *res, void *ud) {
     db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     int table_id;
     if (parse_id(req->route_params[0], &table_id) != 0)
         return http_response_text(res, 400, "Invalid table ID");
@@ -295,6 +298,10 @@ static int handle_sets_list(http_request_t *req, http_response_t *res, void *ud)
         }
     }
     json_free(rows);
+    if (nftmc_list_result_apply(out, &opts) != 0) {
+        json_free(out);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, out);
 }
 
@@ -563,6 +570,9 @@ static int handle_sets_delete(http_request_t *req, http_response_t *res, void *u
 static int handle_set_elements_list(http_request_t *req, http_response_t *res,
                                     void *ud) {
     db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     int set_id;
     if (parse_id(req->route_params[0], &set_id) != 0)
         return http_response_text(res, 400, "Invalid set ID");
@@ -583,6 +593,10 @@ static int handle_set_elements_list(http_request_t *req, http_response_t *res,
         return http_response_text(res, 500, "DB query failed");
     }
     db_pool_release(pool, conn);
+    if (nftmc_list_result_apply(elems, &opts) != 0) {
+        json_free(elems);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, elems);
 }
 

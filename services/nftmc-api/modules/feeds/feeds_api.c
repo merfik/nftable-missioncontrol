@@ -173,6 +173,9 @@ static int record_revision(MYSQL *conn, int feed_id, int revision,
 
 static int handle_feeds_list(http_request_t *req, http_response_t *res, void *ud) {
     db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     int tid = get_tenant_id(req);
     MYSQL *conn = db_pool_acquire(pool);
     if (!conn) return http_response_text(res, 500, "DB unavailable");
@@ -205,6 +208,10 @@ static int handle_feeds_list(http_request_t *req, http_response_t *res, void *ud
         }
     }
     json_free(rows);
+    if (nftmc_list_result_apply(out, &opts) != 0) {
+        json_free(out);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, out);
 }
 
@@ -814,6 +821,9 @@ static int handle_feeds_fetch(http_request_t *req, http_response_t *res, void *u
 static int handle_feed_revisions_list(http_request_t *req, http_response_t *res,
                                       void *ud) {
     db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     int id;
     if (parse_id(req->route_params[0], &id) != 0)
         return http_response_text(res, 400, "Invalid ID");
@@ -831,7 +841,7 @@ static int handle_feed_revisions_list(http_request_t *req, http_response_t *res,
     MYSQL_STMT *stmt = db_prepare(conn,
         "SELECT id,revision,status,element_count,checksum,error,created_at "
         "FROM threat_feed_revisions WHERE feed_id=? "
-        "ORDER BY revision DESC LIMIT 100");
+        "ORDER BY revision DESC");
     json_value_t *rows = NULL;
     int rc = stmt ? db_stmt_query(stmt, &rows, 1, &id) : -1;
     if (stmt) db_stmt_close(stmt);
@@ -869,6 +879,10 @@ static int handle_feed_revisions_list(http_request_t *req, http_response_t *res,
         }
     }
     json_free(rows);
+    if (nftmc_list_result_apply(out, &opts) != 0) {
+        json_free(out);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, out);
 }
 
@@ -1164,6 +1178,9 @@ static int handle_feed_apply(http_request_t *req, http_response_t *res, void *ud
 static int handle_feed_allowlists_list(http_request_t *req, http_response_t *res,
                                        void *ud) {
     db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     int tid = get_tenant_id(req);
     MYSQL *conn = db_pool_acquire(pool);
     if (!conn) return http_response_text(res, 500, "DB unavailable");
@@ -1177,6 +1194,10 @@ static int handle_feed_allowlists_list(http_request_t *req, http_response_t *res
     if (rc != 0 || !rows || rows->type != JSON_ARRAY) {
         json_free(rows);
         return http_response_text(res, 500, "DB query failed");
+    }
+    if (nftmc_list_result_apply(rows, &opts) != 0) {
+        json_free(rows);
+        return http_response_text(res, 500, "Pagination failed");
     }
     return http_response_json(res, 200, rows);
 }

@@ -17,13 +17,9 @@ static int session_tenant_id(http_request_t *req) {
 
 static int handle_audit_list(http_request_t *req, http_response_t *res, void *ud) {
     db_pool_t *pool = ud;
-    int limit = 100;
-    const char *requested = http_get_query_param(req->query, "limit");
-    if (requested && *requested) {
-        limit = atoi(requested);
-        if (limit < 1) limit = 100;
-        if (limit > 1000) limit = 1000;
-    }
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     int tid = session_tenant_id(req);
 
     MYSQL *conn = db_pool_acquire(pool);
@@ -34,12 +30,16 @@ static int handle_audit_list(http_request_t *req, http_response_t *res, void *ud
         "a.target_id, a.ip, a.diff, a.created_at "
         "FROM audit_log a LEFT JOIN users u ON u.id=a.user_id AND u.tenant_id=a.tenant_id "
         "WHERE a.tenant_id=? "
-        "ORDER BY a.id DESC LIMIT ?");
+        "ORDER BY a.id DESC");
     json_value_t *result = NULL;
-    int rc = stmt ? db_stmt_query(stmt, &result, 1, &tid, 1, &limit) : -1;
+    int rc = stmt ? db_stmt_query(stmt, &result, 1, &tid) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);
     if (rc != 0) { json_free(result); return http_response_text(res, 500, "DB query failed"); }
+    if (nftmc_list_result_apply(result, &opts) != 0) {
+        json_free(result);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, result);
 }
 

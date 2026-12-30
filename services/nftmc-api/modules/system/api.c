@@ -11,6 +11,9 @@
 #define SYS_CAPTURE_CAP 65536
 
 static int handle_sys_services(http_request_t *req, http_response_t *res, void *ud) {
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     (void)req; (void)ud;
     char *argv[] = { "systemctl", "list-units", "--type=service", "--no-pager",
                      "--no-legend", "--output=json", NULL };
@@ -27,10 +30,17 @@ static int handle_sys_services(http_request_t *req, http_response_t *res, void *
         if (j) json_free(j);
         j = json_array();
     }
+    if (nftmc_list_result_apply(j, &opts) != 0) {
+        json_free(j);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, j);
 }
 
 static int handle_sys_logs(http_request_t *req, http_response_t *res, void *ud) {
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
     (void)req; (void)ud;
     char *argv[] = { "journalctl", "-n", "100", "--no-pager", "--output=json", NULL };
     char *out = NULL;
@@ -46,6 +56,10 @@ static int handle_sys_logs(http_request_t *req, http_response_t *res, void *ud) 
     if (!err && j && j->type == JSON_ARRAY) {
         free(out);
         if (err) free(err);
+        if (nftmc_list_result_apply(j, &opts) != 0) {
+            json_free(j);
+            return http_response_text(res, 500, "Pagination failed");
+        }
         return http_response_json(res, 200, j);
     }
     if (err) free(err);
@@ -72,6 +86,10 @@ static int handle_sys_logs(http_request_t *req, http_response_t *res, void *ud) 
         pbuf = nl + 1;
     }
     free(out);
+    if (nftmc_list_result_apply(arr, &opts) != 0) {
+        json_free(arr);
+        return http_response_text(res, 500, "Pagination failed");
+    }
     return http_response_json(res, 200, arr);
 }
 

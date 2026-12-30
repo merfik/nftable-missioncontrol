@@ -230,9 +230,9 @@ export class TerminalModule {
       this.setStatus('connected', 'success');
       this.el.focus();
       this.sendResize();
-      /* Enable bracketed paste so multi-line pastes are delivered as one
-         literal block to readline instead of executing line by line. */
-      this.send({ type: 'input', data: '\x1b[?2004h' });
+      /* Bracketed paste mode is enabled by the remote shell itself
+         (bash -l emits \x1b[?2004h on startup); do not send it as input,
+         the PTY would echo it in caret notation. */
     };
     ws.onmessage = ev => {
       if (typeof ev.data === 'string') this.view.feed(ev.data);

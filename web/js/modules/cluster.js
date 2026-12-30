@@ -127,11 +127,12 @@ export class ClusterModule {
       } else if (action === 'edit') {
         this.edit(server);
       } else if (action === 'promote') {
+        if (!(await ui.confirmModal(`Promote ${server.name} to primary?`))) return;
         await this.api.cluster.promote(id);
         ui.toast(`${server.name} promoted to primary`, 'success');
         await this.load();
       } else if (action === 'delete') {
-        if (!confirm(`Remove ${server.name} from the cluster?`)) return;
+        if (!(await ui.confirmModal(`Remove ${server.name} from the cluster?`))) return;
         await this.api.cluster.remove(id);
         if (String(getServer()) === String(id)) setServer('local');
         ui.toast('Server removed', 'success');

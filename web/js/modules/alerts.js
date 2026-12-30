@@ -199,7 +199,7 @@ export class AlertsModule {
     });
     el.querySelectorAll('[data-del]').forEach((b) => {
       b.onclick = async () => {
-        if (!confirm('Delete this channel? Rules using it are unlinked.')) return;
+        if (!(await ui.confirmModal('Delete this channel? Rules using it are unlinked.'))) return;
         try {
           await this.api.alerts.removeChannel(b.dataset.del);
           ui.toast('Channel deleted', 'success');
@@ -230,7 +230,7 @@ export class AlertsModule {
       </tr>`).join('')}</tbody></table></div>`;
     el.querySelectorAll('[data-del]').forEach((b) => {
       b.onclick = async () => {
-        if (!confirm('Delete this rule?')) return;
+        if (!(await ui.confirmModal('Delete this rule?'))) return;
         try {
           await this.api.alerts.removeRule(b.dataset.del);
           ui.toast('Rule deleted', 'success');

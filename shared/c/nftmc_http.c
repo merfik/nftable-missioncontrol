@@ -922,3 +922,97 @@ const char *http_get_query_param(const char *path, const char *key) {
     }
     return NULL;
 }
+
+/*
+ * Parse list-endpoint query options: limit, offset, q.
+ * limit: max rows (default 100, clamped to [1,1000]); offset: rows to skip
+ * (default 0, clamped to >= 0); q: optional case-insensitive search token
+ * copied into opts->q (has_q set). Invalid values fall back to defaults.
+ */
+int nftmc_list_opts_parse(const char *query, nftmc_list_opts_t *opts) {
+    if (!opts) return -1;
+    opts->limit = 100;
+    opts->offset = 0;
+    opts->has_q = 0;
+    opts->q[0] = '\0';
+    if (!query || !*query) return 0;
+    const char *lim = http_get_query_param(query, "limit");
+    if (lim && *lim) {
+        int v = atoi(lim);
+        if (v < 1) v = 1;
+        if (v > 1000) v = 1000;
+        opts->limit = v;
+    }
+    const char *off = http_get_query_param(query, "offset");
+    if (off && *off) {
+        long v = atol(off);
+        if (v < 0) v = 0;
+        if (v > 1000000) v = 1000000;
+        opts->offset = (int)v;
+    }
+    const char *q = http_get_query_param(query, "q");
+    if (q && *q) {
+        size_t len = strlen(q);
+        if (len > sizeof(opts->q) - 1) len = sizeof(opts->q) - 1;
+        memcpy(opts->q, q, len);
+        opts->q[len] = '\0';
+        opts->has_q = 1;
+    }
+    return 0;
+}
+
+static int str_contains_ci(const char *haystack, const char *needle) {
+    if (!needle || !*needle) return 1;
+    size_t hlen = strlen(haystack);
+    size_t nlen = strlen(needle);
+    if (nlen > hlen) return 0;
+    for (size_t i = 0; i + nlen <= hlen; i++) {
+        if (strncasecmp(haystack + i, needle, nlen) == 0) return 1;
+    }
+    return 0;
+}
+
+/*
+ * Apply list-endpoint pagination (offset/limit) and search (q) to a JSON
+ * array result in place: drops rows before offset, keeps at most limit rows
+ * from there on, and (when opts->has_q) keeps only items whose JSON
+ * serialization contains q (case-insensitive substring). Items removed by
+ * the filtering are freed; the surviving items are owned by arr afterwards.
+ */
+int nftmc_list_result_apply(json_value_t *arr, const nftmc_list_opts_t *opts) {
+    if (!arr || arr->type != JSON_ARRAY) return 0;
+    const nftmc_list_opts_t *o = opts ? opts : NULL;
+    json_value_t *out = json_array();
+    size_t start = (o && o->offset > 0) ? (size_t)o->offset : 0;
+    if (start > arr->data.array.count) start = arr->data.array.count;
+    for (size_t i = 0; i < arr->data.array.count; i++) {
+        int keep = 1;
+        if (i < start) {
+            keep = 0;
+        } else if (o && o->limit > 0 && (i - start) >= (size_t)o->limit) {
+            keep = 0;
+        } else if (o && o->has_q) {
+            char *txt = json_stringify(arr->data.array.items[i], 0);
+            if (!txt) continue;
+            int match = str_contains_ci(txt, o->q);
+            free(txt);
+            if (!match) keep = 0;
+        }
+        if (!keep) {
+            json_free(arr->data.array.items[i]);
+            continue;
+        }
+        if (json_array_push(out, arr->data.array.items[i]) != 0) {
+            json_free(arr->data.array.items[i]);
+            free(out->data.array.items);
+            free(out);
+            return -1;
+        }
+    }
+    free(arr->data.array.items);
+    arr->data.array.items = out->data.array.items;
+    arr->data.array.count = out->data.array.count;
+    arr->data.array.capacity = out->data.array.capacity;
+    free(out);
+    return 0;
+}
