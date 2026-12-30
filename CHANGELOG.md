@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.2] - 2026-12-30
+
+Next-generation DPI/NFQUEUE inspection pipeline (ROADMAP-2.0 Milestone 3).
+
+### Added
+- **M3a Brain — nDPI application detection:** `nftmc-dpi` now links `libndpi`
+  and classifies every NFQUEUED flow by application protocol
+  (http, https, tls, ssh, dns, …), caching results per flow. Detections are
+  pushed over the control socket as `flow_verdict` events, audited
+  (`dpi.flow_verdict`, hash-chained) and stored in `dpi_flow_verdicts`
+  (migration v17). Built behind `-DENABLE_NDPI=ON`; release packaging ships
+  `libndpi1`.
+- **M3b Policy — app_match firewall rules:** New AST v2 statement type
+  `{"type":"app_match","app_proto":"http","action":"allow|drop|reject"}`
+  compiles into NFQUEUE steering (queue 0 bypass) so the daemon can enforce
+  per-application verdicts. `dpi_app_profiles` table (migration v18) stores
+  tenant-scoped allow/drop/reject profiles.
+- **DPI API:** `GET/POST /dpi/app-profiles`, `GET/PUT/DELETE
+  /dpi/app-profiles/{id}`, `GET /dpi/apps`, `GET /dpi/apps/{id}/flows`.
+- **DPI UI tab:** Applications list (detected apps with flow/packet counts,
+  drill into per-flow details) and Application profiles CRUD.
+- **dpi_policy.json** now carries `app_profiles`; the daemon enforces
+  allow/drop/reject on classified flows (fail-open when no profile matches).
+
+### Changed
+- `dpi_policy_finalize()` now takes `(pool, tenant_id)` and includes tenant
+  app profiles in the artifact.
+- Policy artifact contract adds `app_profiles` to the checksum projection.
+- Source tarball/source package now require `libnetfilter-queue-dev`,
+  `libmnl-dev`, `libndpi-dev` for DPI builds; `.deb` Depends adds `libndpi1`.
+- CHANGELOG entries reorganized: v2.0.1 entries about DPI bridge/NFQUEUE
+  moved here as they describe the shipped v2.0.x DPI stack.
+
 ## [2.0.1] - 2026-12-30
 
 Production-ready v2 release: AST v2 DPI/NFQUEUE inspection foundation with
