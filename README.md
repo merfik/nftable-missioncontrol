@@ -4,71 +4,102 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Debian](https://img.shields.io/badge/Debian-13_(trixie)-A81D33)](https://www.debian.org/)
 [![C](https://img.shields.io/badge/C-17-blue)](https://en.wikipedia.org/wiki/C_(programming_language))
+[![Release](https://img.shields.io/badge/release-v2.0.1-green)](https://github.com/merfik/nftable-missioncontrol/releases/tag/v2.0.1)
 
-**Production-grade nftables firewall control plane** - Manage nftables rules and multi-node clusters through a hardened web interface, with optional next-generation DPI/NFQUEUE metadata inspection. Built for Debian 13 (Trixie) with security-first architecture.
+**Production-grade nftables firewall control plane.** Manage nftables rules and multi-node clusters through a hardened, vanilla-JS web interface, with optional next-generation DPI/NFQUEUE metadata inspection. Built for Debian 13 (Trixie) with security-first architecture.
 
-**Current release: v2.0.1** ([CHANGELOG.md](CHANGELOG.md) · [docs/NFTMC-DPI.md](docs/NFTMC-DPI.md))
+**Current release: [v2.0.1](https://github.com/merfik/nftable-missioncontrol/releases/tag/v2.0.1)** · [CHANGELOG.md](CHANGELOG.md) · [docs/NFTMC-DPI.md](docs/NFTMC-DPI.md)
 
-![Firewall rules view](docs/images/firewall.png)
+---
 
-## Screenshots
+## Screenshots from the running panel
 
-Captured from a lab panel managed by
-[dc3lab-mc](https://github.com/merfik/dc3lab-mc); all screenshots are
-project-authored from the running UI.
+Captured from a live lab panel managed by [dc3lab-mc](https://github.com/merfik/dc3lab-mc); all screenshots are project-authored from the running UI.
 
 | Rule editor | Cluster servers |
-| --- | --- |
-| ![Add rule visual builder](docs/images/firewall-editor.png) | ![Cluster servers and replication status](docs/images/cluster.png) |
+|:---:|:---:|
+| ![Add rule visual builder](https://github.com/merfik/nftable-missioncontrol/raw/v2.0.1/docs/images/firewall-editor.png) | ![Cluster servers and replication status](https://github.com/merfik/nftable-missioncontrol/raw/v2.0.1/docs/images/cluster.png) |
 | **Web terminal** | **Audit log** |
-| ![Web terminal session](docs/images/terminal.png) | ![Audit log](docs/images/audit.png) |
+| ![Web terminal session](https://github.com/merfik/nftable-missioncontrol/raw/v2.0.1/docs/images/terminal.png) | ![Audit log](https://github.com/merfik/nftable-missioncontrol/raw/v2.0.1/docs/images/audit.png) |
+
+| Firewall rules view | |
+|:---:|:---|
+| ![Firewall rules view](https://github.com/merfik/nftable-missioncontrol/raw/v2.0.1/docs/images/firewall.png) | |
+
+---
+
+## Release artifacts (v2.0.1)
+
+Direct downloads from the [v2.0.1 release](https://github.com/merfik/nftable-missioncontrol/releases/tag/v2.0.1):
+
+| Artifact | Link | SHA-256 |
+|:---|:---|:---|
+| Source tarball | [nftable-missioncontrol-2.0.1.tar.gz](https://github.com/merfik/nftable-missioncontrol/releases/download/v2.0.1/nftable-missioncontrol-2.0.1.tar.gz) | `a820bce92195cb7ae7a842de06340734fee017589dc1b88e7b9d804dd25b850d` |
+| Prebuilt binary tarball (amd64) | [nftable-missioncontrol-2.0.1-linux-amd64.tar.gz](https://github.com/merfik/nftable-missioncontrol/releases/download/v2.0.1/nftable-missioncontrol-2.0.1-linux-amd64.tar.gz) | `c66d698e187db81b091ca5d23185a75c65f95e01cd50d930dd781259682d9075` |
+| Debian 13 package (.deb) | [nftable-missioncontrol_2.0.1-1_amd64.deb](https://github.com/merfik/nftable-missioncontrol/releases/download/v2.0.1/nftable-missioncontrol_2.0.1-1_amd64.deb) | `3dae89ee745130a8a512fd733304a45bef4f943863dde2f0330869e9bdf54dd4` |
+| Debian source package (.dsc) | [nftable-missioncontrol_2.0.1-1.dsc](https://github.com/merfik/nftable-missioncontrol/releases/download/v2.0.1/nftable-missioncontrol_2.0.1-1.dsc) | `928048314c5aa19684583bf5eaf8f2797c1d882b8cc60bdb5890706dbf0add43` |
+| All checksums | [SHA256SUMS](https://github.com/merfik/nftable-missioncontrol/releases/download/v2.0.1/SHA256SUMS) | — |
+
+```bash
+# Quick install from the prebuilt binary tarball
+tar -xzf nftable-missioncontrol-2.0.1-linux-amd64.tar.gz
+cd nftable-missioncontrol-2.0.1-linux-amd64
+ADMIN_PASSWORD='...' sudo -E ./deploy/install.sh --role main --yes
+```
+
+---
 
 ## Features
 
+### Firewall
 - **Web GUI** - Manage nftables tables, chains, and rules through a responsive browser interface
 - **Zero TCP Ports** - API and MariaDB communicate exclusively via Unix domain sockets
-- **Least Privilege** - Runs as unprivileged `nftmc` user; sudo only for `nft` commands
-- **Audit Logging** - All changes tracked with actor, action, target, timestamp; SHA-256 hash-chained and exportable with Ed25519 signatures
-- **Backup/Restore** - Export/import nftables configuration, named sets and histories
 - **Dry-run Apply** - Validate syntax before applying changes
 - **Named Sets & Threat-Intel Feeds** - Timed/interval sets with immutable revisions, provider feeds, allowlists and canary rollout distribution
-- **DPI / NFQUEUE Inspection (v2)** - High-level AST v2 rules (`dpi`, `tls_inspect`, `l7_match`, `quarantine`) compile into kernel steering plus a checksummed policy artifact; the `nftmc-dpi` daemon dissects TLS ClientHello (SNI, ALPN, JA4), HTTP/1.1 and DNS metadata, enforces quarantine via system-owned sets, and fails open with an internal + systemd watchdog
-- **Multi-server Cluster** - Manage nodes from one panel over mutual TLS, with
-  no agent on the node and outbound-only connections from the main panel
-- **Groups & Policy Rollouts** - Group and tag nodes, version firewall policy
-  templates, and roll them out canary-first with a live diff preview, pause,
-  abort and rollback
-- **Scoped RBAC & Approvals** - Per-node/group role bindings and optional
-  two-person approval for high-impact actions
-- **Operational Alerts** - Node health, certificate expiry, failed applies and
-  configuration drift, delivered to journal, webhook or email channels
-- **Control-Plane HA** - MariaDB GTID replication over an SSH tunnel with
-  fenced manual promotion; the database stays Unix-socket-only
-- **Opt-in Failover Watchdog** - `deploy/auto-failover.sh` promotes a standby
-  only after a verified power fence (BMC identity guard, bounded RPO, shared
-  HA lock); disabled by default, no split-brain fallback
-- **Fault Isolation** - Bounded request workers and per-node circuit breakers
-  keep one slow or unreachable node from stalling the panel
-- **Web Terminal** - Local and per-node shells with idle timeout, per-user
-  limits and session auditing
+- **Backup/Restore** - Export/import nftables configuration, named sets and histories
+
+### DPI / NFQUEUE Inspection (v2)
+- **AST v2 rules** (`dpi`, `tls_inspect`, `l7_match`, `quarantine`) compile into kernel steering plus a checksummed policy artifact
+- **`nftmc-dpi` daemon** dissects TLS ClientHello (SNI, ALPN, JA4), HTTP/1.1 and DNS metadata
+- **Quarantine enforcement** via system-owned sets with fail-open (internal + systemd watchdog)
+- **Fail-closed feature gate** - live applies of DPI statements are refused unless a registered daemon answers on the control socket
+
+### Cluster & Multi-node
+- **Multi-server Cluster** - Manage nodes from one panel over mutual TLS, no agent on the node, outbound-only connections from the main panel
+- **Groups & Policy Rollouts** - Group and tag nodes, version firewall policy templates, roll out canary-first with live diff preview, pause, abort and rollback
+- **Control-Plane HA** - MariaDB GTID replication over an SSH tunnel with fenced manual promotion; database stays Unix-socket-only
+- **Opt-in Failover Watchdog** - promotes a standby only after a verified power fence (BMC identity guard, bounded RPO, shared HA lock); disabled by default
+
+### Access Control & Security
+- **Scoped RBAC & Approvals** - Per-node/group role bindings and optional two-person approval for high-impact actions
+- **No Default Credential** - Installer generates a random admin password or uses `ADMIN_PASSWORD`
+- **Least Privilege** - Runs as unprivileged `nftmc` user; sudo only for `nft` commands
+- **Audit Logging** - All changes tracked with actor, action, target, timestamp; SHA-256 hash-chained and exportable with Ed25519 signatures
+- **Hashed Sessions & TOTP** - Bearer tokens stored as SHA-256 at rest; optional RFC 6238 MFA with replay protection
+- **Scoped Sudo** - Only exact `nft` commands allowed via sudoers
+
+### Operations
+- **Web Terminal** - Local and per-node shells with idle timeout, per-user limits and session auditing
+- **Operational Alerts** - Node health, certificate expiry, failed applies and configuration drift, delivered to journal, webhook or email channels
+- **Fault Isolation** - Bounded request workers and per-node circuit breakers keep one slow or unreachable node from stalling the panel
 - **Zero Build Dependencies in Production** - Release `.deb` / prebuilt tarball ship both `nftmc-api` and the NFQUEUE-enabled `nftmc-dpi`
 
-## Architecture
+---
 
-```
-┌─────────────┐     HTTPS/HTTP     ┌─────────────┐     Unix Socket     ┌──────────────────┐
-│   Browser   │ ──────────────────► │    nginx    │ ──────────────────► │  nftmc-api (C)  │
-└─────────────┘                     └─────────────┘                     └────────┬─────────┘
-                                                                                │
-                        ┌─────────────────┐     Unix Socket     ┌──────────────▼─────────┐
-                        │    MariaDB      │ ◄──────────────────► │    libmariadb (C)      │
-                        └─────────────────┘                     └────────────────────────┘
-                                                                          │
-                                                                          ▼
-                                                                ┌──────────────────┐
-                                                                │      nft         │ (via sudo)
-                                                                └──────────────────┘
-```
+## UI/UX
+
+The frontend is a vanilla-JS single-page application (no build step, no npm) served by nginx. Key interaction patterns:
+
+- **Visual rule builder** - compose nftables rules with a guided form instead of hand-writing nft syntax; dry-run validates before any kernel change
+- **Cluster dashboard** - real-time node registry, health status, and control-plane replication state at a glance
+- **Web terminal** - audited local and per-node shell sessions with idle timeout and per-user limits
+- **Audit log browser** - complete, hash-chained audit trail with filter, export and Ed25519 signature verification
+- **Rollout canvas** - canary-first policy distribution with live diff preview, pause, abort and one-click rollback
+- **Responsive layout** - works on desktop and tablet; dark-mode aware CSS
+
+Navigate from the top-level dashboard to Tables, Chains, Rules, Apply, Cluster, Policies, Approvals, Alerts, Audit Log and Backup/Restore.
+
+---
 
 ## Quick Start
 
@@ -81,7 +112,8 @@ testing: [docs/MULTI-VM-LAB.md](docs/MULTI-VM-LAB.md) — the lab harness itself
 lives in [dc3lab-mc](https://github.com/merfik/dc3lab-mc).
 
 ```bash
-# 1. Download and extract
+# 1. Download and extract the release tarball
+curl -LO https://github.com/merfik/nftable-missioncontrol/releases/download/v2.0.1/nftable-missioncontrol-2.0.1.tar.gz
 tar -xzf nftable-missioncontrol-2.0.1.tar.gz
 cd nftable-missioncontrol-2.0.1
 
@@ -113,14 +145,24 @@ The installer will:
 To remove it again: `sudo ./deploy/uninstall.sh` (keep data) or
 `sudo ./deploy/uninstall.sh --purge` (remove everything).
 
-### Manual Installation
+### From the Debian .deb package
+
+```bash
+curl -LO https://github.com/merfik/nftable-missioncontrol/releases/download/v2.0.1/nftable-missioncontrol_2.0.1-1_amd64.deb
+sudo apt install ./nftable-missioncontrol_2.0.1-1_amd64.deb
+sudo ADMIN_PASSWORD='...' /usr/share/nftmc/deploy/install.sh --role main --yes
+sudo /usr/share/nftmc/deploy/verify.sh
+```
+
+---
+
+## Manual Installation
 
 If you prefer to install manually or need customization:
 
 #### Prerequisites
 
 ```bash
-# Install required packages
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
     nginx mariadb-server nftables \
@@ -131,7 +173,6 @@ sudo apt-get install -y --no-install-recommends \
 #### Create System User
 
 ```bash
-# Create service user
 sudo useradd -r -s /usr/sbin/nologin -d /opt/nftmc nftmc
 sudo usermod -aG www-data nftmc
 ```
@@ -147,13 +188,8 @@ install -d -m 0750 -o root -g www-data /var/www/html/nftmc
 #### Database Setup
 
 ```bash
-# Start MariaDB
 sudo systemctl enable --now mariadb
-
-# Wait for socket
 for i in {1..30}; do [[ -S /run/mysqld/mysqld.sock ]] && break; sleep 1; done
-
-# Create database and user
 sudo mariadb -u root <<'EOF'
 CREATE DATABASE IF NOT EXISTS nftmc;
 CREATE USER IF NOT EXISTS 'nftmc'@'localhost' IDENTIFIED VIA unix_socket;
@@ -165,74 +201,60 @@ EOF
 #### Database Schema
 
 ```bash
-# Apply schema
 sudo mariadb -u root nftmc < deploy/schema.sql
 ```
 
-#### Build Backend
+#### Build & Install Backend
 
 ```bash
-# Build from source
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
-
-# Install binary
 sudo install -m 0750 -o nftmc -g nftmc build/services/nftmc-api/nftmc-api /opt/nftmc/bin/nftmc-api
 ```
 
 #### Install System Components
 
 ```bash
-# Wrapper script
-sudo install -m 0750 -o nftmc -g nftmc deploy/nftmc-api-wrapper /opt/nftmc/bin/nftmc-api-wrapper
-
-# tmpfiles config
 sudo install -m 0644 deploy/nftmc-tmpfiles.conf /etc/tmpfiles.d/nftmc.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/nftmc.conf
-
-# sudoers (validate with visudo)
 sudo install -m 0440 deploy/nftmc-sudoers /etc/sudoers.d/nftmc
 visudo -cf /etc/sudoers.d/nftmc
-
-# systemd service
 sudo install -m 0644 deploy/nftmc-api.service /etc/systemd/system/nftmc-api.service
 systemctl daemon-reload
 systemctl enable --now nftmc-api
-
-# nginx configuration
 sudo install -m 0644 deploy/nginx-nftmc.conf /etc/nginx/sites-available/nftmc
 ln -sf /etc/nginx/sites-available/nftmc /etc/nginx/sites-enabled/nftmc
 rm -f /etc/nginx/sites-enabled/default
 nginx -t && systemctl reload nginx
-
-# Frontend
 sudo cp -r web/* /var/www/html/nftmc/
 chown -R root:www-data /var/www/html/nftmc
 find /var/www/html/nftmc -type d -exec chmod 0750 {} \;
 find /var/www/html/nftmc -type f -exec chmod 0640 {} \;
-
-# Reload and start
 systemctl daemon-reload
 systemctl enable --now nftmc-api
 ```
+
+---
 
 ## Web Interface
 
 After installation, access the web interface at `http://localhost/`.
 
-### Features
+### Pages
 
-- **Dashboard** - Overview of tables, chains, rules count
-- **Tables** - Create, edit, delete nftables tables
-- **Chains** - Manage chains with type, hook, priority, policy
-- **Rules** - Full rule editor with nft syntax, comments, position
-- **Apply** - Dry-run validation and atomic apply with ruleset flush
-- **Cluster** - Node registry, remote terminal and control-plane replication status
-- **Policies** - Server groups, tags, versioned policy templates and canary rollouts
-- **Approvals** - Pending two-person requests, approve/reject and scoped role bindings
-- **Alerts** - Event list, notification channels, rules and drift baselines
-- **Audit Log** - Complete audit trail of all changes
-- **Backup/Restore** - Export/import nftables configuration
+| Page | What you do there |
+|:-----|:------------------|
+| **Dashboard** | Overview of tables, chains, rules count |
+| **Tables** | Create, edit, delete nftables tables |
+| **Chains** | Manage chains with type, hook, priority, policy |
+| **Rules** | Full rule editor with nft syntax, comments, position |
+| **Apply** | Dry-run validation and atomic apply with ruleset flush |
+| **Cluster** | Node registry, remote terminal and control-plane replication status |
+| **Policies** | Server groups, tags, versioned policy templates and canary rollouts |
+| **Approvals** | Pending two-person requests, approve/reject and scoped role bindings |
+| **Alerts** | Event list, notification channels, rules and drift baselines |
+| **Audit Log** | Complete audit trail of all changes |
+| **Backup/Restore** | Export/import nftables configuration |
 
 ### First Login
 
@@ -247,6 +269,8 @@ Password: the ADMIN_PASSWORD you set, or the randomly generated password
 > installer generate a random one (shown a single time). Rotate later with
 > `deploy/updatepasswd.sh`. Sessions are Bearer tokens stored in the
 > `sessions` table (24 h expiry).
+
+---
 
 ## API Reference
 
@@ -280,6 +304,8 @@ Include token in Authorization header:
 ```bash
 curl -H "Authorization: Bearer <token>" http://localhost/api/v1/tables
 ```
+
+---
 
 ## Configuration
 
@@ -328,6 +354,8 @@ location /api/ {
 - User: `nftmc@localhost` (unix_socket auth)
 - No passwords stored on disk
 
+---
+
 ## Security
 
 - **Zero TCP Listeners** - API and MariaDB use Unix domain sockets only
@@ -341,6 +369,10 @@ location /api/ {
 - **Systemd Hardening** - `ProtectSystem`, `ReadWritePaths`, syscall/address-family restrictions
 - **File Permissions** - `0660` sockets, `0750` directories, `0640` sensitive files
 - **nginx Security Headers** - CSP, X-Frame-Options, etc.
+
+For the full security model see [docs/SECURITY.md](docs/SECURITY.md).
+
+---
 
 ## Backup & Restore
 
@@ -366,6 +398,8 @@ curl -X POST http://localhost/api/v1/restore \
 # Or manually
 sudo nft -f backup.nft
 ```
+
+---
 
 ## Troubleshooting
 
@@ -426,6 +460,8 @@ sudo -u nftmc mariadb -u nftmc nftmc -e "SELECT 1"
 sudo mariadb -u root -e "SELECT User, Host FROM mysql.user WHERE User='nftmc';"
 ```
 
+---
+
 ## Development
 
 ### Building
@@ -448,6 +484,9 @@ curl -s http://localhost/api/v1/health
 
 # Direct socket test
 sudo -u www-data curl --unix-socket /run/nftmc/nftmc.sock http://localhost/api/v1/health
+
+# Full test suite
+ctest --test-dir build --output-on-failure
 ```
 
 ### Code Style
@@ -455,6 +494,8 @@ sudo -u www-data curl --unix-socket /run/nftmc/nftmc.sock http://localhost/api/v
 - C17 standard
 - `-Wall -Wextra -Wpedantic -Werror`
 - Core dependencies: `libmariadb`, `libssl`, `pthread`; DPI builds additionally use `libnetfilter_queue` and `libmnl`
+
+---
 
 ## Creating a Release
 
@@ -479,6 +520,8 @@ cat dist/SHA256SUMS
 Build prerequisites for full DPI packaging on Debian 13:
 `build-essential cmake pkg-config libmariadb-dev libssl-dev
 libnetfilter-queue-dev libmnl-dev dpkg-dev debhelper rsync`.
+
+---
 
 ## File Structure
 
@@ -520,8 +563,11 @@ nftable-missioncontrol/
 │   ├── make-tarball.sh / make-deb.sh / make-source-deb.sh
 │   └── nginx-nftmc*.conf
 ├── docs/                     # API, ARCHITECTURE, DEPLOYMENT, SECURITY, INSTALL, NFTMC-DPI, UPGRADE, MTLS, MULTI-VM-LAB, HA-REPLICATION, ROADMAP-2.0, ...
+├── docs/images/              # UI screenshots (firewall, firewall-editor, cluster, terminal, audit)
 └── dist/                     # generated release tarballs/.deb/source packages (gitignored)
 ```
+
+---
 
 ## License
 
