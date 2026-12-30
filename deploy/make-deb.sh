@@ -30,9 +30,17 @@ command -v pkg-config >/dev/null 2>&1 || die "pkg-config is required"
 pkg-config --exists libnetfilter_queue libmnl || \
     die "DPI build dependencies missing (install libnetfilter-queue-dev libmnl-dev)"
 
+NDPI_ARGS=""
+if pkg-config --exists libndpi 2>/dev/null; then
+    NDPI_ARGS="-DENABLE_NDPI=ON"
+    log "nDPI build dependency found; enabling application detection"
+else
+    log "libndpi-dev missing; nftmc-dpi will be built without nDPI application detection"
+fi
+
 log "Building Release binaries for ${PKG_NAME} ${VERSION} (${ARCH}, DPI enabled)..."
 BUILD_DIR="$STAGE/build"
-cmake -S "$PKG_ROOT" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DENABLE_DPI=ON
+cmake -S "$PKG_ROOT" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DENABLE_DPI=ON ${NDPI_ARGS}
 cmake --build "$BUILD_DIR" -j"$(nproc)"
 ctest --test-dir "$BUILD_DIR" --output-on-failure
 
@@ -117,7 +125,7 @@ Section: net
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: Michal Cyganik <mike.cyganik@gmail.com>
-Depends: nftables, mariadb-server, libmariadb3, libssl3t64, libnetfilter-queue1, libmnl0, openssl, curl, sudo
+Depends: nftables, mariadb-server, libmariadb3, libssl3t64, libnetfilter-queue1, libmnl0, libndpi1, openssl, curl, sudo
 Recommends: nginx
 Description: Zero-agent nftables and mTLS cluster control panel for Debian 13
  Hardened C17 Unix-socket control panel, multi-node mTLS proxy and

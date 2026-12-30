@@ -472,6 +472,103 @@ static void handle_quarantine(json_value_t *ev) {
     }
 }
 
+/* ---------- flow verdict handling ---------- */
+
+static void handle_flow_verdict(json_value_t *ev) {
+    const char *app_proto = json_get_string(ev, "app_proto", "unknown");
+    int confidence = (int)json_get_number(ev, "confidence", 0);
+    const char *src_ip = json_get_string(ev, "src_ip", NULL);
+    const char *dst_ip = json_get_string(ev, "dst_ip", NULL);
+    uint16_t src_port = (uint16_t)json_get_number(ev, "src_port", 0);
+    uint16_t dst_port = (uint16_t)json_get_number(ev, "dst_port", 0);
+    uint8_t ip_proto = (uint8_t)json_get_number(ev, "ip_proto", 0);
+    const char *ja3 = json_get_string(ev, "ja3", NULL);
+    const char *sni = json_get_string(ev, "sni", NULL);
+    const char *http_host = json_get_string(ev, "http_host", NULL);
+    const char *dns_query = json_get_string(ev, "dns_query", NULL);
+    const char *mark = json_get_string(ev, "mark", NULL);
+
+    if (!src_ip || !dst_ip) return;
+
+    /* Audit every flow verdict (hash-chained, system origin). */
+    json_value_t *diff = json_object();
+    if (diff) {
+        json_object_set(diff, "app_proto", json_string(app_proto));
+        json_object_set(diff, "confidence", json_number((double)confidence));
+        json_object_set(diff, "src_ip", json_string(src_ip));
+        json_object_set(diff, "dst_ip", json_string(dst_ip));
+        json_object_set(diff, "src_port", json_number((double)src_port));
+        json_object_set(diff, "dst_port", json_number((double)dst_port));
+        json_object_set(diff, "ip_proto", json_number((double)ip_proto));
+        json_object_set(diff, "mark", json_string(mark ? mark : ""));
+        if (ja3) json_object_set(diff, "ja3", json_string(ja3));
+        if (sni) json_object_set(diff, "sni", json_string(sni));
+        if (http_host) json_object_set(diff, "http_host", json_string(http_host));
+        if (dns_query) json_object_set(diff, "dns_query", json_string(dns_query));
+    }
+    audit_system_event(g_bridge.pool, "dpi.flow_verdict", "flow",
+                       src_ip, src_ip, diff);
+    json_free(diff);
+
+    if (!g_bridge.pool) return;
+
+    /* Upsert into dpi_flow_verdicts. Use INSERT ... ON DUPLICATE KEY UPDATE
+       keyed by (src_ip, dst_ip, src_port, dst_port, ip_proto, app_proto)
+       so repeated packets of the same flow refresh last_seen + packet_count
+       instead of creating endless rows. */
+    /* Canonicalize IP addresses before use (no raw event strings reach SQL).
+       Use separate source/destination buffers for inet_ntop to avoid
+       restrict-qualified parameter aliasing. */
+    char src_raw[INET6_ADDRSTRLEN] = "", src_canon[INET6_ADDRSTRLEN] = "";
+    char src_out[INET6_ADDRSTRLEN] = "";
+    char dst_raw[INET6_ADDRSTRLEN] = "", dst_canon[INET6_ADDRSTRLEN] = "";
+    char dst_out[INET6_ADDRSTRLEN] = "";
+    snprintf(src_raw, sizeof(src_raw), "%s", src_ip);
+    snprintf(dst_raw, sizeof(dst_raw), "%s", dst_ip);
+    if (inet_pton(AF_INET6, src_raw, src_canon) == 1) {
+        inet_ntop(AF_INET6, src_canon, src_out, sizeof(src_out));
+        snprintf(src_canon, sizeof(src_canon), "%s", src_out);
+    } else if (inet_pton(AF_INET, src_raw, src_canon) != 1) {
+        syslog(LOG_WARNING, "nftmc-api: flow_verdict invalid src_ip '%.60s'; ignored",
+               src_raw);
+        return;
+    }
+    if (inet_pton(AF_INET6, dst_raw, dst_canon) == 1) {
+        inet_ntop(AF_INET6, dst_canon, dst_out, sizeof(dst_out));
+        snprintf(dst_canon, sizeof(dst_canon), "%s", dst_out);
+    } else if (inet_pton(AF_INET, dst_raw, dst_canon) != 1) {
+        syslog(LOG_WARNING, "nftmc-api: flow_verdict invalid dst_ip '%.60s'; ignored",
+               dst_raw);
+        return;
+    }
+
+    MYSQL *conn = db_pool_acquire(g_bridge.pool);
+    if (!conn) {
+        syslog(LOG_WARNING, "nftmc-api: flow_verdict DB unavailable");
+        return;
+    }
+
+    /* Insert or update: unique key on (src_ip,dst_ip,src_port,dst_port,ip_proto,app_proto). */
+    if (db_exec(conn,
+        "INSERT INTO dpi_flow_verdicts "
+        "(tenant_id,mark,src_ip,dst_ip,src_port,dst_port,ip_proto,app_proto,"
+        " confidence,ja3,sni,http_host,dns_query,first_seen,last_seen,packet_count) "
+        "VALUES (1,'%s',INET6_ATON('%s'),INET6_ATON('%s'),%d,%d,%d,'%s',"
+        " %d,'%s','%s','%s','%s',NOW(),NOW(),1) "
+        "ON DUPLICATE KEY UPDATE "
+        " last_seen=NOW(), packet_count=packet_count+1, "
+        " confidence=VALUES(confidence), mark=VALUES(mark)",
+        mark ? mark : "",
+        src_canon, dst_canon,
+        src_port, dst_port, ip_proto, app_proto,
+        confidence,
+        ja3 ? ja3 : "", sni ? sni : "",
+        http_host ? http_host : "", dns_query ? dns_query : "") != 0) {
+        syslog(LOG_WARNING, "nftmc-api: flow_verdict insert failed");
+    }
+    db_pool_release(g_bridge.pool, conn);
+}
+
 /* ---------- session thread ---------- */
 
 static void sleep_interruptible(long ms) {
@@ -540,11 +637,14 @@ static void *session_thread(void *arg) {
             }
             json_value_t *hb = json_object_get(msg, "heartbeat");
             json_value_t *qa = json_object_get(msg, "quarantine");
+            json_value_t *fv = json_object_get(msg, "flow_verdict");
             if (hb && hb->type == JSON_OBJECT) {
                 atomic_store_explicit(&g_last_heartbeat_ms, now_ms(),
                                       memory_order_relaxed);
             } else if (qa && qa->type == JSON_OBJECT) {
                 handle_quarantine(qa);
+            } else if (fv && fv->type == JSON_OBJECT) {
+                handle_flow_verdict(fv);
             }
             json_free(msg);
         }

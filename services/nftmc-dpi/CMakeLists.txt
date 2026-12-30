@@ -26,6 +26,18 @@ if(ENABLE_DPI AND NFQUEUE_FOUND)
     target_link_libraries(nftmc_dpi PUBLIC ${NFQUEUE_LINK_LIBRARIES})
 endif()
 
+# nDPI application detection (Milestone 3): built when the root CMake
+# detected libndpi under -DENABLE_NDPI=ON. Compiles dpi_flow.c into the
+# static library and defines NFTMC_DPI_NDPI so main.c wires it up.
+if(ENABLE_NDPI AND NDPI_FOUND)
+    target_sources(nftmc_dpi PRIVATE dpi_flow.c)
+    target_compile_definitions(nftmc_dpi PUBLIC NFTMC_DPI_NDPI=1)
+    target_include_directories(nftmc_dpi PUBLIC ${NDPI_INCLUDE_DIRS})
+    target_link_libraries(nftmc_dpi PUBLIC ${NDPI_LINK_LIBRARIES})
+# nDPI headers use named variadic macros, not allowed with -Wpedantic.
+    target_compile_options(nftmc_dpi PRIVATE -Wno-variadic-macros)
+endif()
+
 add_executable(nftmc-dpi main.c)
 target_link_libraries(nftmc-dpi PRIVATE nftmc_dpi)
 

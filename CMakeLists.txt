@@ -9,6 +9,7 @@ option(WITH_HARDENING "Enable compiler hardening flags" ON)
 option(BUILD_SHARED_LIBS "Build shared libraries" OFF)
 option(WITH_EE "Build optional extra modules (ee/)" ON)
 option(ENABLE_DPI "Build DPI/NFQUEUE components (needs libnetfilter-queue + libmnl)" OFF)
+option(ENABLE_NDPI "Build nDPI application detection (needs libnetfilter-queue + libmnl + libndpi)" OFF)
 
 if(WITH_HARDENING)
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE")
@@ -28,6 +29,18 @@ if(ENABLE_DPI)
     pkg_check_modules(NFQUEUE REQUIRED libnetfilter_queue)
     pkg_check_modules(MNL REQUIRED libmnl)
     message(STATUS "DPI enabled: libnetfilter_queue + libmnl detected")
+endif()
+
+# Optional nDPI application detection (ROADMAP-2.0 Milestone 3). Requires
+# ENABLE_DPI (NFQUEUE worker feeds packets to nDPI) and libndpi-dev.
+if(ENABLE_NDPI)
+    if(NOT ENABLE_DPI)
+        message(FATAL_ERROR "ENABLE_NDPI requires ENABLE_DPI")
+    endif()
+    pkg_check_modules(NDPI REQUIRED libndpi)
+    # nDPI headers use named variadic macros, not allowed with -Wpedantic.
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-variadic-macros")
+    message(STATUS "nDPI enabled: libndpi detected")
 endif()
 
 enable_testing()

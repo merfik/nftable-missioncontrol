@@ -64,6 +64,18 @@ size_t control_emit_quarantine(control_server_t *cs, const char *family,
                                const char *ip, long timeout_secs,
                                const char *mark, long long rule_id);
 
+/* Build + broadcast a DPI flow verdict (application detection). Returns the
+ * number of writes. Fields are all optional/empty when unavailable. */
+size_t control_emit_flow_verdict(control_server_t *cs,
+                                 const char *app_proto, int confidence,
+                                 const char *src_ip, const char *dst_ip,
+                                 uint16_t src_port, uint16_t dst_port,
+                                 uint8_t ip_proto,
+                                 const char *ja3, const char *sni,
+                                 const char *http_host,
+                                 const char *dns_query,
+                                 unsigned long long mark);
+
 /* Send one heartbeat to all open connections (emitter thread; tests tick). */
 void control_heartbeat_tick(control_server_t *cs);
 

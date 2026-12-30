@@ -102,7 +102,7 @@ log_info "Installing nftable-missioncontrol (role: $ROLE)"
 # ---------- packages ----------
 log_info "Installing packages..."
 apt-get update
-PKGS=(nftables mariadb-server build-essential cmake pkg-config libmariadb-dev libssl-dev libnetfilter-queue-dev libmnl-dev curl openssl)
+PKGS=(nftables mariadb-server build-essential cmake pkg-config libmariadb-dev libssl-dev libnetfilter-queue-dev libmnl-dev libndpi-dev curl openssl)
 [[ $WITH_NGINX -eq 1 ]] && PKGS+=(nginx)
 apt-get install -y --no-install-recommends "${PKGS[@]}"
 
@@ -228,6 +228,12 @@ if [[ $SOURCE_TREE -eq 1 ]]; then
     if pkg-config --exists libnetfilter_queue libmnl 2>/dev/null; then
         CMAKE_ARGS+=(-DENABLE_DPI=ON)
         log_info "DPI/NFQUEUE build dependencies found; enabling full nftmc-dpi"
+        if pkg-config --exists libndpi 2>/dev/null; then
+            CMAKE_ARGS+=(-DENABLE_NDPI=ON)
+            log_info "nDPI build dependency found; enabling application detection"
+        else
+            log_warn "libndpi-dev missing; nftmc-dpi will be built without nDPI application detection"
+        fi
     else
         log_warn "libnetfilter-queue-dev/libmnl-dev missing; nftmc-dpi will be built without NFQUEUE and not installed"
     fi

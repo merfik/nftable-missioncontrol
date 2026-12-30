@@ -4,6 +4,7 @@
 #include "nfqueue.h"
 #include "dissect.h"
 #include "verdict.h"
+#include "dpi_flow.h"
 #include "nftmc_dpi_policy.h"
 
 #include <libnetfilter_queue/libnetfilter_queue.h>
@@ -313,6 +314,44 @@ static int nfq_cb(struct nfq_q_handle *qh, struct nfgenmsg *nfmsg,
         if (v.tls_seen)
             syslog(LOG_DEBUG, "nftmc-dpi: tls sni=%s alpn=%s ja4=%s",
                    v.sni, v.alpn, v.ja4);
+
+#ifdef NFTMC_DPI_NDPI
+        /* Classify the packet's application protocol with nDPI and emit a
+           flow_verdict event so the control plane can store and display
+           detected applications per flow. Fail soft: classification failure
+           does not affect the verdict. */
+        dpi_flow_info_t finfo;
+        if (ndpi_flow_classify(payload, (size_t)plen, mark, &finfo) == 0) {
+            char src_ip[INET6_ADDRSTRLEN] = "";
+            char dst_ip[INET6_ADDRSTRLEN] = "";
+            if (flow_ok) {
+                const char *s = dpi_flow_src_text(&flow, src_ip,
+                                                  sizeof(src_ip));
+                (void)s;
+                const uint8_t *d = flow.dst;
+                if (flow.is_ipv6) {
+                    struct in6_addr a6;
+                    memcpy(&a6, d, sizeof(a6));
+                    inet_ntop(AF_INET6, &a6, dst_ip, sizeof(dst_ip));
+                } else {
+                    struct in_addr a4;
+                    memcpy(&a4, d, 4);
+                    inet_ntop(AF_INET, &a4, dst_ip, sizeof(dst_ip));
+                }
+            }
+            control_emit_flow_verdict(w->cfg.control,
+                                      finfo.app_proto, finfo.confidence,
+                                      src_ip, dst_ip,
+                                      flow.sport, flow.dport, flow.proto,
+                                      finfo.ja3, finfo.sni,
+                                      finfo.http_host, finfo.dns_query,
+                                      mark);
+            syslog(LOG_INFO,
+                   "nftmc-dpi: flow app=%s confidence=%d mark=0x%08llX",
+                   finfo.app_proto, finfo.confidence,
+                   (unsigned long long)mark);
+        }
+#endif
     }
 
     /* libnetfilter_queue verdict helpers use nfnl_sendiov (fire-and-forget

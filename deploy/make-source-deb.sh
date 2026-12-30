@@ -123,7 +123,7 @@ cat > "$SRC_DIR/debian/rules" <<'EOF'
 	dh $@ --buildsystem=cmake
 
 override_dh_auto_configure:
-	dh_auto_configure -- -DCMAKE_BUILD_TYPE=Release -DENABLE_DPI=ON
+	dh_auto_configure -- -DCMAKE_BUILD_TYPE=Release -DENABLE_DPI=ON -DENABLE_NDPI=ON
 
 override_dh_auto_install:
 	install -D -m 0750 obj-*/services/nftmc-api/nftmc-api debian/nftable-missioncontrol/opt/nftmc/bin/nftmc-api

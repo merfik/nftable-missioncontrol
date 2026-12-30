@@ -420,6 +420,38 @@ size_t control_emit_quarantine(control_server_t *cs, const char *family,
     return n;
 }
 
+size_t control_emit_flow_verdict(control_server_t *cs,
+                                 const char *app_proto, int confidence,
+                                 const char *src_ip, const char *dst_ip,
+                                 uint16_t src_port, uint16_t dst_port,
+                                 uint8_t ip_proto,
+                                 const char *ja3, const char *sni,
+                                 const char *http_host,
+                                 const char *dns_query,
+                                 unsigned long long mark) {
+    if (!cs) return 0;
+    json_value_t *ev = json_object();
+    json_object_set(ev, "app_proto", json_string(app_proto ? app_proto : "unknown"));
+    json_object_set(ev, "confidence", json_number((double)confidence));
+    json_object_set(ev, "src_ip", json_string(src_ip ? src_ip : ""));
+    json_object_set(ev, "dst_ip", json_string(dst_ip ? dst_ip : ""));
+    json_object_set(ev, "src_port", json_number((double)src_port));
+    json_object_set(ev, "dst_port", json_number((double)dst_port));
+    json_object_set(ev, "ip_proto", json_number((double)ip_proto));
+    json_object_set(ev, "ja3", json_string(ja3 ? ja3 : ""));
+    json_object_set(ev, "sni", json_string(sni ? sni : ""));
+    json_object_set(ev, "http_host", json_string(http_host ? http_host : ""));
+    json_object_set(ev, "dns_query", json_string(dns_query ? dns_query : ""));
+    char markhex[16];
+    snprintf(markhex, sizeof(markhex), "0x%08llX", (unsigned long long)mark);
+    json_object_set(ev, "mark", json_string(markhex));
+    json_value_t *msg = json_object();
+    json_object_set(msg, "flow_verdict", ev);
+    size_t n = control_broadcast(cs, msg);
+    json_free(msg);
+    return n;
+}
+
 size_t control_connection_count(control_server_t *cs) {
     if (!cs) return 0;
     pthread_mutex_lock(&cs->lock);

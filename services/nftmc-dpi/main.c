@@ -15,6 +15,7 @@
  * by deploy/install.sh.
  */
 #include "control.h"
+#include "dpi_flow.h"
 #include "nfqueue.h"
 #include "policy_store.h"
 #include "watchdog.h"
@@ -113,6 +114,20 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+#ifdef NFTMC_DPI_NDPI
+    /* Initialize nDPI application detection before the NFQUEUE worker so
+       every queued packet can be classified. Failing to init nDPI is not
+       fatal: the daemon still provides control/policy machinery without
+       application detection. */
+    char ndpi_err[256] = "";
+    if (ndpi_flow_init(ndpi_err, sizeof(ndpi_err)) != 0) {
+        syslog(LOG_WARNING, "nftmc-dpi: nDPI init failed: %s; application "
+                "detection disabled", ndpi_err);
+    } else {
+        syslog(LOG_INFO, "nftmc-dpi: nDPI application detection enabled");
+    }
+#endif
+
     control_config_t cc = {
         .socket_path = socket_path,
         .proto_version = proto,
@@ -166,6 +181,9 @@ int main(int argc, char **argv) {
 
 #ifdef NFTMC_DPI_NFQUEUE
     nfq_worker_stop(nq);
+#endif
+#ifdef NFTMC_DPI_NDPI
+    ndpi_flow_fini();
 #endif
     control_stop(cs);
     policy_store_free(&store);
