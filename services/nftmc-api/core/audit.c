@@ -250,9 +250,9 @@ static void audit_write(db_pool_t *pool, int tenant_id, int user_id,
     char *created_p = created, *prev_p = prev_hash;
     int rc = (user_id > 0)
         ? db_stmt_exec(stmt, 1, &tenant_id, 1, &user_id, 2, a, 2, tt, 2, ti,
-                       2, &ipv, 2, diff_p, 2, created_p, 2, prev_p)
+                       2, ipv, 2, diff_p, 2, created_p, 2, prev_p)
         : db_stmt_exec(stmt, 1, &tenant_id, 0, 2, a, 2, tt, 2, ti,
-                       2, &ipv, 2, diff_p, 2, created_p, 2, prev_p);
+                       2, ipv, 2, diff_p, 2, created_p, 2, prev_p);
     long long new_id = (rc == 0) ? (long long)mysql_stmt_insert_id(stmt) : 0;
     db_stmt_close(stmt);
     if (rc != 0) {

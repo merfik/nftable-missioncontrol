@@ -352,10 +352,10 @@ static int handle_sets_create(http_request_t *req, http_response_t *res, void *u
         if (ins) {
             if (timeout > 0)
                 rc = db_stmt_exec(ins, 1, &table_id, 2, name, 2, type,
-                                  2, &flags_p, 1, &timeout, 1, &rev);
+                                  2, flags_p, 1, &timeout, 1, &rev);
             else
                 rc = db_stmt_exec(ins, 1, &table_id, 2, name, 2, type,
-                                  2, &flags_p, 0, 1, &rev);
+                                  2, flags_p, 0, 1, &rev);
             if (rc == 0) new_id = (long long)mysql_stmt_insert_id(ins);
             else if (mysql_stmt_errno(ins) == 1062) dup = 1;
             db_stmt_close(ins);

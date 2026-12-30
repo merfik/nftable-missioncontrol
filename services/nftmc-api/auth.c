@@ -107,7 +107,8 @@ int auth_create_session(db_pool_t *pool, int user_id, int tenant_id, const char 
     int ret = -1;
     if (stmt) {
         const char *tok = token_hash;
-        ret = db_stmt_exec(stmt, 2, tok, 1, &user_id, 1, &tenant_id, 1, &ttl_hours);
+        long long ttl_ll = ttl_hours;
+        ret = db_stmt_exec(stmt, 2, tok, 1, &user_id, 1, &tenant_id, 3, &ttl_ll);
         db_stmt_close(stmt);
     }
     db_pool_release(pool, conn);
@@ -203,7 +204,7 @@ int auth_login(db_pool_t *pool, const char *username, const char *password,
             "VALUES (?,?,?,?,?, DATE_ADD(NOW(), INTERVAL ? HOUR))");
         if (ins) {
             char token_hash[65];
-            int ttl = SESSION_TTL_HOURS;
+            long long ttl = SESSION_TTL_HOURS;
             if (hash_token(token, token_hash, sizeof(token_hash)) != 0) {
                 db_stmt_close(ins);
                 json_free(row);
@@ -214,7 +215,7 @@ int auth_login(db_pool_t *pool, const char *username, const char *password,
             const char *ip_val = (ip && *ip) ? ip : NULL;
             const char *ua_val = (user_agent && *user_agent) ? user_agent : NULL;
             if (db_stmt_exec(ins, 2, tok, 1, &user_id, 1, &tenant_id,
-                             2, &ip_val, 2, ua_val, 1, &ttl) == 0) {
+                             2, ip_val, 2, ua_val, 3, &ttl) == 0) {
                 result = json_object();
                 json_object_set(result, "token", json_string(token));
                 json_object_set(result, "user_id", json_number(user_id));

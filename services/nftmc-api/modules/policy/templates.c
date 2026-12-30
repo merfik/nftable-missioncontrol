@@ -230,7 +230,7 @@ static int handle_template_versions_create(http_request_t *req, http_response_t 
             "VALUES (?,?,?,?,?)");
         char *checksum_p = checksum;
         if (ver && db_stmt_exec(ver, 1, &id, 1, &new_version, 2, payload_str,
-                                2, &checksum_p, 1, &uid) == 0) {
+                                2, checksum_p, 1, &uid) == 0) {
             MYSQL_STMT *upd = db_prepare(conn,
                 "UPDATE policy_templates SET current_version=? WHERE id=? AND tenant_id=?");
             if (upd && db_stmt_exec(upd, 1, &new_version, 1, &id, 1, &tid) == 0) ok = 1;

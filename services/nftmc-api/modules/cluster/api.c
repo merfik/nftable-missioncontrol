@@ -100,7 +100,7 @@ static int handle_servers_create(http_request_t *req, http_response_t *res, void
     char *name_p = (char *)name, *endpoint_p = (char *)endpoint;
     char *fp_p = (char *)fingerprint, *role_p = (char *)role;
     int rc = db_stmt_exec(stmt, 1, &tid, 2, name_p, 2, endpoint_p,
-                          2, &fp_p, 2, role_p, 1, &priority,
+                          2, fp_p, 2, role_p, 1, &priority,
                           1, &enabled, 1, &tls_verify);
     long long id = rc == 0 ? (long long)mysql_stmt_insert_id(stmt) : -1;
     db_stmt_close(stmt);

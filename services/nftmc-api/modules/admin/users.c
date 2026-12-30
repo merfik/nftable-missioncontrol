@@ -322,7 +322,7 @@ static int handle_user_bindings_create(http_request_t *req, http_response_t *res
         "INSERT INTO role_bindings (tenant_id,user_id,role,scope_type,scope_id) VALUES (?,?,?,?,?)");
     char *rp = (char *)role, *stp = (char *)scope_type;
     int rc = stmt ? db_stmt_exec(stmt, 1, &tenant_id, 1, &user_id, 2, rp,
-                                 2, &stp, 1, &scope_id) : -1;
+                                 2, stp, 1, &scope_id) : -1;
     long long id = rc == 0 ? (long long)mysql_stmt_insert_id(stmt) : -1;
     if (stmt) db_stmt_close(stmt);
     db_pool_release(pool, conn);

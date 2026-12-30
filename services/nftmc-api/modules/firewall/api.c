@@ -310,7 +310,7 @@ static int handle_chains_create(http_request_t *req, http_response_t *res, void 
         "INSERT INTO nft_chains (table_id,name,type,hook,priority,policy) VALUES (?,?,?,?,?,?)");
     if (!stmt) { db_pool_release(pool, conn); return http_response_text(res, 500, "DB prepare failed"); }
     int rc = db_stmt_exec(stmt, 1, &table_id, 2, name, 2, type,
-                          2, &hook, 1, &priority, 2, policy);
+                          2, hook, 1, &priority, 2, policy);
     long long id = rc == 0 ? (long long)mysql_stmt_insert_id(stmt) : -1;
     db_stmt_close(stmt);
     db_pool_release(pool, conn);

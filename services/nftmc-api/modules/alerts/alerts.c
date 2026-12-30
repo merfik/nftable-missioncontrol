@@ -147,10 +147,10 @@ static int emit_event(db_pool_t *pool, int tenant_id, const char *event_type,
         if (ins) {
             if (server_id <= 0)
                 db_stmt_exec(ins, 1, &tenant_id, 2, ep, 2, sp, 0,
-                             2, &kp, 2, mp, 2, details_str);
+                             2, kp, 2, mp, 2, details_str);
             else
                 db_stmt_exec(ins, 1, &tenant_id, 2, ep, 2, sp, 1, &server_id,
-                             2, &kp, 2, mp, 2, details_str);
+                             2, kp, 2, mp, 2, details_str);
             id = (long long)mysql_stmt_insert_id(ins);
             db_stmt_close(ins);
             should_notify = 1;

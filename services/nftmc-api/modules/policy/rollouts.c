@@ -473,9 +473,9 @@ int rollout_create_for_group(db_pool_t *pool, int tenant_id, int template_id,
         int gid = group_id;
         int insert_rc = rstmt ? db_stmt_exec(rstmt, 1, &tenant_id, 1, &template_id,
                                              1, &version, 1, &gid, 1, &canary,
-                                             2, &mp, 1, &batch_size, 1, &max_failures,
+                                             2, mp, 1, &batch_size, 1, &max_failures,
                                              1, &auto_rollback,
-                                             2, &hash_p, 1, &user_id) : -1;
+                                             2, hash_p, 1, &user_id) : -1;
         if (insert_rc == 0) {
             rollout_id = (int)mysql_stmt_insert_id(rstmt);
             ok = 1;
@@ -630,12 +630,12 @@ static int handle_rollouts_create(http_request_t *req, http_response_t *res, voi
                 insert_rc = db_stmt_exec(rstmt, 1, &tid, 1, &template_id, 1, &version,
                                          1, &gid, 1, &canary, 2, mp, 1, &batch_size,
                                          1, &max_failures, 1, &auto_rollback,
-                                         2, &hash_p, 1, &uid);
+                                         2, hash_p, 1, &uid);
             } else {
                 insert_rc = db_stmt_exec(rstmt, 1, &tid, 1, &template_id, 1, &version,
                                          0, 1, &canary, 2, mp, 1, &batch_size,
                                          1, &max_failures, 1, &auto_rollback,
-                                         2, &hash_p, 1, &uid);
+                                         2, hash_p, 1, &uid);
             }
         }
         if (insert_rc == 0) {

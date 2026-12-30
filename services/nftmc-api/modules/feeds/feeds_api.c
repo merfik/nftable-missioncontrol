@@ -159,11 +159,11 @@ static int record_revision(MYSQL *conn, int feed_id, int revision,
     if (created_by > 0) {
         rc = db_stmt_exec(ins, 1, &feed_id, 1, &revision, 2, status,
                           1, &element_count, 2, snapshot_p, 2, checksum_p,
-                          2, &error_p, 1, &created_by);
+                          2, error_p, 1, &created_by);
     } else {
         rc = db_stmt_exec(ins, 1, &feed_id, 1, &revision, 2, status,
                           1, &element_count, 2, snapshot_p, 2, checksum_p,
-                          2, &error_p, 0);
+                          2, error_p, 0);
     }
     db_stmt_close(ins);
     return rc;
@@ -460,10 +460,10 @@ static int handle_feeds_create(http_request_t *req, http_response_t *res, void *
         char *p_auth_user = auth_user, *p_auth_pass = auth_pass;
         char *p_auth_header = auth_header;
         rc = db_stmt_exec(ins, 1, &tid, 2, p_name, 2, p_kind, 2, p_source,
-                          2, &p_set_type, 2, p_set_name, 2, p_family, 2, p_table,
-                          2, &p_trust, 1, &enabled,
+                          2, p_set_type, 2, p_set_name, 2, p_family, 2, p_table,
+                          2, p_trust, 1, &enabled,
                           1, &refresh, 1, &timeout, 1, &max_elements,
-                          2, &p_auth_user, 2, p_auth_pass, 2, p_auth_header,
+                          2, p_auth_user, 2, p_auth_pass, 2, p_auth_header,
                           1, &uid);
         if (rc == 0) new_id = (long long)mysql_stmt_insert_id(ins);
         else if (mysql_stmt_errno(ins) == 1062) dup = 1;
@@ -555,18 +555,18 @@ static int handle_feeds_update(http_request_t *req, http_response_t *res, void *
         char *p_auth_header = auth_header;
         if (clear_pass) {
             rc = db_stmt_exec(upd, 2, p_name, 2, p_kind, 2, p_source,
-                              2, &p_set_type, 2, p_set_name, 2, p_family,
-                              2, &p_table, 2, p_trust,
+                              2, p_set_type, 2, p_set_name, 2, p_family,
+                              2, p_table, 2, p_trust,
                               1, &enabled, 1, &refresh, 1, &timeout,
                               1, &max_elements, 2, p_auth_user, 0,
-                              2, &p_auth_header, 1, &id, 1, &tid);
+                              2, p_auth_header, 1, &id, 1, &tid);
         } else {
             rc = db_stmt_exec(upd, 2, p_name, 2, p_kind, 2, p_source,
-                              2, &p_set_type, 2, p_set_name, 2, p_family,
-                              2, &p_table, 2, p_trust,
+                              2, p_set_type, 2, p_set_name, 2, p_family,
+                              2, p_table, 2, p_trust,
                               1, &enabled, 1, &refresh, 1, &timeout,
                               1, &max_elements, 2, p_auth_user,
-                              2, &p_auth_pass, 2, p_auth_header,
+                              2, p_auth_pass, 2, p_auth_header,
                               1, &id, 1, &tid);
         }
         if (rc != 0 && mysql_stmt_errno(upd) == 1062) dup = 1;
@@ -1117,7 +1117,7 @@ static int handle_feed_apply(http_request_t *req, http_response_t *res, void *ud
                 "checksum,created_by) VALUES (?,?,?,?,?)");
             char *checksum_p = checksum;
             if (ver && db_stmt_exec(ver, 1, &template_id, 1, &template_version,
-                                    2, &payload_str, 2, checksum_p, 1, &uid) == 0) {
+                                    2, payload_str, 2, checksum_p, 1, &uid) == 0) {
                 if (template_version == 1) {
                     ok = 1; /* template insert already set current_version=1 */
                 } else {

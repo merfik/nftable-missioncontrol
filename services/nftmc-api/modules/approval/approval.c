@@ -228,7 +228,7 @@ int approval_require(http_request_t *req, http_response_t *res, db_pool_t *pool,
     char *hp = hash;
     json_value_t *row = NULL;
     if (find && db_stmt_query_single(find, &row, 1, &tenant_id, 1, &user_id,
-                                     2, &ap, 2, tp, 2, ip, 2, hp) == 0 &&
+                                     2, ap, 2, tp, 2, ip, 2, hp) == 0 &&
         row && row->type == JSON_OBJECT) {
         approval_id = atoi(json_get_string(row, "id", "0"));
     }

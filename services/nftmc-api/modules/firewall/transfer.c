@@ -410,7 +410,7 @@ static int upsert_chain(MYSQL *conn, int table_id, json_value_t *chain, int *out
         MYSQL_STMT *ins = db_prepare(conn,
             "INSERT INTO nft_chains (table_id,name,type,hook,priority,policy) VALUES (?,?,?,?,?,?)");
         if (ins && db_stmt_exec(ins, 1, &table_id, 2, name, 2, type,
-                                2, &hook, 1, &priority, 2, policy) == 0) {
+                                2, hook, 1, &priority, 2, policy) == 0) {
             id = (int)mysql_stmt_insert_id(ins);
         }
         if (ins) db_stmt_close(ins);
@@ -435,7 +435,7 @@ static int import_rules(MYSQL *conn, int chain_id, json_value_t *rules, int *cou
             "VALUES (?,?,?,?,1,?)");
         int rc = -1;
         if (ins) rc = db_stmt_exec(ins, 1, &chain_id, 1, &index, 2, expr_text,
-                                   2, &eraw, 2, comment);
+                                   2, eraw, 2, comment);
         if (ins) db_stmt_close(ins);
         free(expr_text);
         if (rc != 0) return -1;
@@ -483,10 +483,10 @@ int transfer_store_set_revision(MYSQL *conn, int set_id, int revision,
     if (rins) {
         if (created_by > 0)
             rrc = db_stmt_exec(rins, 1, &set_id, 1, &revision, 2, snap_text,
-                               2, &checksum_p, 1, &created_by);
+                               2, checksum_p, 1, &created_by);
         else
             rrc = db_stmt_exec(rins, 1, &set_id, 1, &revision, 2, snap_text,
-                               2, &checksum_p, 0);
+                               2, checksum_p, 0);
         db_stmt_close(rins);
     }
     free(snap_text);
@@ -568,10 +568,10 @@ static int import_sets(MYSQL *conn, int table_id, json_value_t *sets,
             if (ins) {
                 if (timeout > 0)
                     rc = db_stmt_exec(ins, 1, &table_id, 2, name, 2, type,
-                                      2, &flags_p, 1, &timeout, 1, &new_rev);
+                                      2, flags_p, 1, &timeout, 1, &new_rev);
                 else
                     rc = db_stmt_exec(ins, 1, &table_id, 2, name, 2, type,
-                                      2, &flags_p, 0, 1, &new_rev);
+                                      2, flags_p, 0, 1, &new_rev);
                 if (rc == 0) set_id = (int)mysql_stmt_insert_id(ins);
                 db_stmt_close(ins);
             }
