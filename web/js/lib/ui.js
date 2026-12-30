@@ -69,15 +69,26 @@ export const ui = {
 
   confirmModal(message, { confirmLabel = 'Confirm', danger = true } = {}) {
     return new Promise(resolve => {
+      let settled = false;
+      let modal;
+      const finish = ok => {
+        if (settled) return;
+        settled = true;
+        if (modal) modal.remove();
+        resolve(ok);
+      };
       const html = `
         <div class="form-group"><p class="confirm-msg">${escapeHtml(message)}</p></div>
         <div class="modal-footer">
           <button class="btn btn-ghost" data-confirm="cancel">Cancel</button>
-          <button class="btn btn-danger" data-confirm="ok">${escapeHtml(confirmLabel)}</button>
+          <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-confirm="ok">${escapeHtml(confirmLabel)}</button>
         </div>`;
-      const modal = ui.showModal(ui.modal('Confirm', html, ''));
-      modal.querySelector('[data-confirm="cancel"]').onclick = () => { modal.remove(); resolve(false); };
-      modal.querySelector('[data-confirm="ok"]').onclick = () => { modal.remove(); resolve(true); };
+      modal = ui.showModal(ui.modal('Confirm', html, ''));
+      const closeBtn = modal.querySelector('.modal-close');
+      if (closeBtn) closeBtn.onclick = () => finish(false);
+      modal.onclick = e => { if (e.target === modal) finish(false); };
+      modal.querySelector('[data-confirm="cancel"]').onclick = () => finish(false);
+      modal.querySelector('[data-confirm="ok"]').onclick = () => finish(true);
     });
   },
 };

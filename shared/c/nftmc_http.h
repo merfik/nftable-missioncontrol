@@ -97,7 +97,7 @@ int http_match_route(const char *pattern, const char *path, char **params, int *
 /* Pagination/search options shared by list endpoints (limit/offset/q query params). */
 typedef struct {
     int limit;      /* default 100, clamped to [1,1000] */
-    int offset;     /* default 0, clamped to >= 0 */
+    int offset;     /* default 0, clamped to [0,1000000] */
     char q[256];    /* search token, empty when absent */
     int has_q;
 } nftmc_list_opts_t;

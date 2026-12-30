@@ -207,6 +207,61 @@ int main(void) {
     check(strcmp(http_get_query_param("host=fe80%3A%3A1", "host"), "fe80::1") == 0, "query param percent-decoded");
     check(strcmp(http_get_query_param("q=a%20b", "q"), "a b") == 0, "query param space decoded");
 
+    /* List pagination/search options and result filtering */
+    {
+        nftmc_list_opts_t opts;
+        check(nftmc_list_opts_parse("limit=50&offset=10&q=Admin", &opts) == 0,
+              "list opts parse");
+        check(opts.limit == 50 && opts.offset == 10 && opts.has_q &&
+              strcmp(opts.q, "Admin") == 0, "list opts values");
+        check(nftmc_list_opts_parse("limit=abc&offset=-4", &opts) == 0 &&
+              opts.limit == 100 && opts.offset == 0 && !opts.has_q,
+              "list opts invalid values fall back to defaults");
+        check(nftmc_list_opts_parse("limit=9999&offset=99999999", &opts) == 0 &&
+              opts.limit == 1000 && opts.offset == 1000000,
+              "list opts clamp ranges");
+        check(nftmc_list_opts_parse(NULL, &opts) == 0 &&
+              opts.limit == 100 && opts.offset == 0 && !opts.has_q,
+              "list opts defaults");
+    }
+    {
+        json_value_t *arr = json_array();
+        check(arr != NULL, "list filter array alloc");
+        if (arr) {
+            for (int i = 0; i < 130; i++) {
+                json_value_t *obj = json_object();
+                json_object_set(obj, "name", json_string(i == 120 ? "Needle" : "other"));
+                json_array_push(arr, obj);
+            }
+            nftmc_list_opts_t opts;
+            check(nftmc_list_opts_parse("q=needle", &opts) == 0, "list filter parse");
+            check(nftmc_list_result_apply(arr, &opts) == 0, "list filter apply");
+            check(arr->data.array.count == 1 &&
+                  strcmp(json_get_string(arr->data.array.items[0], "name", ""), "Needle") == 0,
+                  "list search finds item past default limit");
+            json_free(arr);
+        }
+    }
+    {
+        json_value_t *arr = json_array();
+        check(arr != NULL, "list slice array alloc");
+        if (arr) {
+            for (int i = 0; i < 5; i++) {
+                json_value_t *obj = json_object();
+                json_object_set(obj, "n", json_number(i));
+                json_array_push(arr, obj);
+            }
+            nftmc_list_opts_t opts;
+            check(nftmc_list_opts_parse("offset=2&limit=2", &opts) == 0, "list slice parse");
+            check(nftmc_list_result_apply(arr, &opts) == 0, "list slice apply");
+            check(arr->data.array.count == 2 &&
+                  json_get_number(arr->data.array.items[0], "n", -1) == 2 &&
+                  json_get_number(arr->data.array.items[1], "n", -1) == 3,
+                  "list slice returns requested window");
+            json_free(arr);
+        }
+    }
+
     count = 0;
     check(http_match_route("/api/v1/health", "/api/v1/health", params, &count) == 1, "route exact match");
     check(http_match_route("/api/v1/health", "/api/v1/health/", params, &count) == 1, "route trailing slash");

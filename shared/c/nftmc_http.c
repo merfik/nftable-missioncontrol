@@ -938,14 +938,18 @@ int nftmc_list_opts_parse(const char *query, nftmc_list_opts_t *opts) {
     if (!query || !*query) return 0;
     const char *lim = http_get_query_param(query, "limit");
     if (lim && *lim) {
-        int v = atoi(lim);
+        char *end = NULL;
+        long v = strtol(lim, &end, 10);
+        if (end == lim || *end != '\0') v = 100;
         if (v < 1) v = 1;
         if (v > 1000) v = 1000;
-        opts->limit = v;
+        opts->limit = (int)v;
     }
     const char *off = http_get_query_param(query, "offset");
     if (off && *off) {
-        long v = atol(off);
+        char *end = NULL;
+        long v = strtol(off, &end, 10);
+        if (end == off || *end != '\0') v = 0;
         if (v < 0) v = 0;
         if (v > 1000000) v = 1000000;
         opts->offset = (int)v;
@@ -973,37 +977,46 @@ static int str_contains_ci(const char *haystack, const char *needle) {
 }
 
 /*
- * Apply list-endpoint pagination (offset/limit) and search (q) to a JSON
- * array result in place: drops rows before offset, keeps at most limit rows
- * from there on, and (when opts->has_q) keeps only items whose JSON
- * serialization contains q (case-insensitive substring). Items removed by
+ * Apply list-endpoint search (q) and pagination (offset/limit) to a JSON
+ * array result in place: (when opts->has_q) keeps only items whose JSON
+ * serialization contains q (case-insensitive substring), then drops matching
+ * rows before offset and keeps at most limit matching rows. Items removed by
  * the filtering are freed; the surviving items are owned by arr afterwards.
  */
 int nftmc_list_result_apply(json_value_t *arr, const nftmc_list_opts_t *opts) {
     if (!arr || arr->type != JSON_ARRAY) return 0;
     const nftmc_list_opts_t *o = opts ? opts : NULL;
-    json_value_t *out = json_array();
     size_t start = (o && o->offset > 0) ? (size_t)o->offset : 0;
-    if (start > arr->data.array.count) start = arr->data.array.count;
+    size_t limit = (o && o->limit > 0) ? (size_t)o->limit : 0;
+    json_value_t *out = json_array();
+    if (!out) return -1;
+    size_t matched = 0;
     for (size_t i = 0; i < arr->data.array.count; i++) {
-        int keep = 1;
-        if (i < start) {
-            keep = 0;
-        } else if (o && o->limit > 0 && (i - start) >= (size_t)o->limit) {
-            keep = 0;
-        } else if (o && o->has_q) {
-            char *txt = json_stringify(arr->data.array.items[i], 0);
-            if (!txt) continue;
-            int match = str_contains_ci(txt, o->q);
-            free(txt);
-            if (!match) keep = 0;
+        json_value_t *item = arr->data.array.items[i];
+        int match = 1;
+        if (o && o->has_q) {
+            char *txt = json_stringify(item, 0);
+            if (!txt) {
+                match = 0;
+            } else {
+                match = str_contains_ci(txt, o->q);
+                free(txt);
+            }
+        }
+        int keep = 0;
+        if (match) {
+            if (matched >= start && (limit == 0 || matched - start < limit))
+                keep = 1;
+            matched++;
         }
         if (!keep) {
-            json_free(arr->data.array.items[i]);
+            /* NULL the slot so a later json_free(arr) cannot double-free. */
+            arr->data.array.items[i] = NULL;
+            json_free(item);
             continue;
         }
-        if (json_array_push(out, arr->data.array.items[i]) != 0) {
-            json_free(arr->data.array.items[i]);
+        if (json_array_push(out, item) != 0) {
+            /* arr still owns all surviving items; release only out's index. */
             free(out->data.array.items);
             free(out);
             return -1;
