@@ -2,38 +2,58 @@
 # SPDX-License-Identifier: MIT
 # Build native Debian 13 (.deb) and pre-compiled binary (.tar.gz) packages.
 # Usage: ./deploy/make-deb.sh [VERSION] [DEB_REV]
+# When VERSION is omitted it is read from CMakeLists.txt.
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
-DEB_REV="${2:-1}"
 PKG_NAME="nftable-missioncontrol"
 PKG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -n "${1:-}" ]]; then
+    VERSION="$1"
+else
+    VERSION=$(sed -n 's/^project(nftable-missioncontrol VERSION \([^ ]*\).*/\1/p' \
+        "$PKG_ROOT/CMakeLists.txt" | head -1)
+fi
+DEB_REV="${2:-1}"
+[[ -n "$VERSION" ]] || { echo "Cannot determine version from CMakeLists.txt" >&2; exit 1; }
+[[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "Invalid version: $VERSION" >&2; exit 1; }
+[[ "$VERSION" != *..* ]] || { echo "Invalid version: $VERSION" >&2; exit 1; }
 ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
 log() { printf '\033[0;32m[INFO]\033[0m %s\n' "$*"; }
+die() { printf '\033[0;31m[ERROR]\033[0m %s\n' "$*" >&2; exit 1; }
 
-log "Building Release binary for ${PKG_NAME} ${VERSION} (${ARCH})..."
+command -v rsync >/dev/null 2>&1 || die "rsync is required"
+command -v dpkg-deb >/dev/null 2>&1 || die "dpkg-deb is required"
+command -v pkg-config >/dev/null 2>&1 || die "pkg-config is required"
+pkg-config --exists libnetfilter_queue libmnl || \
+    die "DPI build dependencies missing (install libnetfilter-queue-dev libmnl-dev)"
+
+log "Building Release binaries for ${PKG_NAME} ${VERSION} (${ARCH}, DPI enabled)..."
 BUILD_DIR="$STAGE/build"
-cmake -S "$PKG_ROOT" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
+cmake -S "$PKG_ROOT" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DENABLE_DPI=ON
 cmake --build "$BUILD_DIR" -j"$(nproc)"
 ctest --test-dir "$BUILD_DIR" --output-on-failure
 
 BIN="$BUILD_DIR/services/nftmc-api/nftmc-api"
-[[ -x "$BIN" ]] || { echo "Missing compiled binary $BIN" >&2; exit 1; }
-strip --strip-unneeded "$BIN" || true
+BIN_DPI="$BUILD_DIR/services/nftmc-dpi/nftmc-dpi"
+[[ -x "$BIN" ]] || die "Missing compiled binary $BIN"
+[[ -x "$BIN_DPI" ]] || die "Missing compiled DPI daemon $BIN_DPI"
+strip --strip-unneeded "$BIN" "$BIN_DPI" || true
 
 # --- 1. Pre-compiled binary tarball ---
 BIN_STAGE="$STAGE/${PKG_NAME}-${VERSION}-linux-${ARCH}"
 install -d "$BIN_STAGE/bin" "$BIN_STAGE/deploy" "$BIN_STAGE/web" "$BIN_STAGE/docs"
 install -m 0750 "$BIN" "$BIN_STAGE/bin/nftmc-api"
+install -m 0755 "$BIN_DPI" "$BIN_STAGE/bin/nftmc-dpi"
 cp -a "$PKG_ROOT/deploy/." "$BIN_STAGE/deploy/"
 rm -f "$BIN_STAGE/deploy/make-deb.sh" "$BIN_STAGE/deploy/make-source-deb.sh" \
       "$BIN_STAGE/deploy/provision-dev-vms.sh" "$BIN_STAGE/deploy/vm-bootstrap-dev-user.sh"
 cp -a "$PKG_ROOT/web/." "$BIN_STAGE/web/"
 cp -a "$PKG_ROOT/docs/." "$BIN_STAGE/docs/"
-cp -a "$PKG_ROOT/README.md" "$PKG_ROOT/CHANGELOG.md" "$BIN_STAGE/"
+cp -a "$PKG_ROOT/README.md" "$PKG_ROOT/CHANGELOG.md" \
+      "$PKG_ROOT/LICENSE" "$PKG_ROOT/NOTICE" "$BIN_STAGE/"
 
 mkdir -p "$PKG_ROOT/dist"
 tar -czf "$PKG_ROOT/dist/${PKG_NAME}-${VERSION}-linux-${ARCH}.tar.gz" \
@@ -49,6 +69,7 @@ install -d \
     "$DEB_ROOT/usr/share/doc/${PKG_NAME}"
 
 install -m 0750 "$BIN" "$DEB_ROOT/opt/nftmc/bin/nftmc-api"
+install -m 0755 "$BIN_DPI" "$DEB_ROOT/opt/nftmc/bin/nftmc-dpi"
 install -m 0750 "$PKG_ROOT/deploy/cluster.sh" "$DEB_ROOT/opt/nftmc/bin/cluster.sh"
 cp -a "$PKG_ROOT/deploy/." "$DEB_ROOT/usr/share/nftmc/deploy/"
 rm -f "$DEB_ROOT/usr/share/nftmc/deploy/make-deb.sh" \
@@ -96,10 +117,11 @@ Section: net
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: Michal Cyganik <mike.cyganik@gmail.com>
-Depends: nftables, mariadb-server, libmariadb3, libssl3t64, openssl, curl, sudo
+Depends: nftables, mariadb-server, libmariadb3, libssl3t64, libnetfilter-queue1, libmnl0, openssl, curl, sudo
 Recommends: nginx
 Description: Zero-agent nftables and mTLS cluster control panel for Debian 13
- Hardened C17 Unix-socket control panel and multi-node mTLS proxy for nftables.
+ Hardened C17 Unix-socket control panel, multi-node mTLS proxy and
+ nftmc-dpi NFQUEUE inspection daemon for nftables.
 EOF
 
 cat > "$DEB_ROOT/DEBIAN/postinst" <<'EOF'
@@ -107,13 +129,19 @@ cat > "$DEB_ROOT/DEBIAN/postinst" <<'EOF'
 set -euo pipefail
 if [ "$1" = "configure" ]; then
     id -u nftmc >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -d /opt/nftmc nftmc
+    id -u nftmc-dpi >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -d /opt/nftmc nftmc-dpi
     usermod -aG www-data nftmc
+    usermod -aG nftmc nftmc-dpi
     install -d -m 0750 -o nftmc -g nftmc /opt/nftmc/bin /var/lib/nftmc
     install -d -m 0750 -o nftmc -g adm   /var/log/nftmc
     install -d -m 0750 -o root  -g root  /etc/nftmc
     install -d -m 0700 -o nftmc -g nftmc /etc/nftmc/cluster
-    chown -R nftmc:nftmc /opt/nftmc/bin
+    chown nftmc:nftmc /opt/nftmc/bin/nftmc-api /opt/nftmc/bin/cluster.sh
     chmod 0750 /opt/nftmc/bin/nftmc-api /opt/nftmc/bin/cluster.sh
+    if [ -f /opt/nftmc/bin/nftmc-dpi ]; then
+        chown root:root /opt/nftmc/bin/nftmc-dpi
+        chmod 0755 /opt/nftmc/bin/nftmc-dpi
+    fi
     echo "nftable-missioncontrol installed. Run /usr/share/nftmc/deploy/install.sh or configure /etc/nftmc/api.conf to initialize DB and nginx."
 fi
 EOF
@@ -125,6 +153,8 @@ set -euo pipefail
 if [ "$1" = "remove" ] && command -v systemctl >/dev/null 2>&1; then
     systemctl stop nftmc-api 2>/dev/null || true
     systemctl disable nftmc-api 2>/dev/null || true
+    systemctl stop nftmc-dpi 2>/dev/null || true
+    systemctl disable nftmc-dpi 2>/dev/null || true
 fi
 EOF
 chmod 0755 "$DEB_ROOT/DEBIAN/prerm"
@@ -137,6 +167,10 @@ if [[ -x "$PKG_ROOT/deploy/make-tarball.sh" ]]; then
     "$PKG_ROOT/deploy/make-tarball.sh" "$VERSION" >/dev/null
 fi
 
-(cd "$PKG_ROOT/dist" && sha256sum ./* > SHA256SUMS)
+(
+    cd "$PKG_ROOT/dist"
+    # Include the binary tarball, .deb and source tarball for this version.
+    sha256sum ./*"${VERSION}"* > SHA256SUMS
+)
 log "Release artifacts written to $PKG_ROOT/dist:"
-ls -lh "$PKG_ROOT/dist"
+ls -lh "$PKG_ROOT/dist"/*"${VERSION}"*

@@ -26,7 +26,7 @@ range (`>= 0x01000000`) so no user mark can ever collide with DPI steering.
 - Non-literal values (named-set references, expressions) are not rejected — they
   carry no static mark value to check.
 
-## DPI steering allocation (Milestone 1, v1.1.0)
+## DPI steering allocation (v2.0)
 
 Rules carrying AST v2 `dpi` statements compile into kernel steering that uses
 the reserved band (split compilation — `modules/firewall/dpi.c`):
@@ -47,8 +47,7 @@ the reserved band (split compilation — `modules/firewall/dpi.c`):
   in a matching `ip`/`ip6` table (`ip daddr != @tls_bypass4 …` /
   `ip6 daddr != @tls_bypass6 …`); nft cannot combine a header guard with
   tproxy in an `inet` rule, so there (and for dual guards) the exclusions
-  ride in the policy artifact for userspace enforcement until Milestone 2
-  lands the system-owned set/chain structure.
+  ride in the policy artifact for userspace enforcement.
 - **`meta mark 0x1`** is the nftmc-DPI TPROXY convention: packets stamped by
   the TPROXY path carry it. It sits in the lower (user) band, so user rules
   *may* match it but should not; renderer enforcement is unchanged (only
@@ -70,5 +69,6 @@ rebuilding that projection.
 {"type":"meta","key":"mark","op":"==","right":16777215}
 ```
 
-When the DPI daemon (Milestone 2, v1.2.0) begins assigning steering marks they come
-from this reserved band; tenant rules stay confined to the lower 24 bits.
+DPI steering marks are assigned by the control plane from this reserved band
+and carried in the policy artifact; tenant rules stay confined to the lower
+24 bits.

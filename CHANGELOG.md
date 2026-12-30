@@ -5,9 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.0.1] - 2026-12-30
+
+Production-ready v2 release: AST v2 DPI/NFQUEUE inspection foundation with
+metadata dissectors, deterministic policy artifacts, system-owned quarantine
+sets, the `nftmc-dpi` daemon and fail-open watchdog, threat-intel feeds,
+multi-node mTLS cluster management and HA tooling. Supersedes the earlier
+`v2.0.0` tag with the critical string-binding, UI and release hardening fixes
+below.
 
 ### Added
+- **Production release hardening (v2.0.1):** `nftmc-dpi` now supports
+  `--version`/`-v` and `--help`/`-h`. The version output reports the project
+  version and build capabilities (`nfqueue` or `userspace-only`) without
+  starting a daemon or touching `/run/nftmc-dpi/control.sock`.
+- Release packaging now ships the NFQUEUE-enabled `nftmc-dpi` daemon alongside
+  `nftmc-api` in the `.deb` and prebuilt binary tarball (with
+  `libnetfilter-queue1`/`libmnl0` runtime dependencies), while the source
+  tarball and Debian source package include the DPI sources and build tooling.
+
 - `scripts/m2-lab-gates.sh` — reproducible M2-5 lab exit-gate harness
   (quarantine loop, throughput, valgrind zero-leak, stop/hang fail-open).
 - `docs/M2-LAB-REPORT.md` — M2-5 lab exit-gate results with exact
@@ -15,125 +31,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ✅ ~1392 Mbps / 200 conns, valgrind ⚠️ env timing, stop fail-open ✅,
   hang fail-open ✅).
 
-### Fixed
-- `nftmc-dpi` TLS ClientHello dissector now reads the 5-octet TLS record
-  header correctly: `length` is bytes 3–4 (`legacy_record_version` is bytes
-  1–2), not bytes 1–2. Previously `reclen` was read from `0x0301` as 769, so
-  every real-world ClientHello with a handshake body larger than 765 bytes
-  (typical TLS 1.3 ClientHello with key_share) failed dissection and was
-  failed open without matching `l7_match` rules. The unit-test ClientHello
-  builder shared the transposed header layout and now writes RFC 8446 record
-  headers, with regression tests for >769-byte TLS 1.3 ClientHellos and
-  mismatched record lengths.
-- `nftmc-dpi` NFQUEUE verdict return check now treats `< 0` (not `!= 0`) as
-  failure: libnetfilter_queue's `nfq_set_verdict` returns the byte count from
-  `nfnl_sendiov`/`sendmsg` on success, which caused `verdict failed: Success`
-  to be logged for every single inspected packet.
-
-- `nftmc-api` DPI bridge no longer SIGSEGVs when handling quarantine events.
-  `db_stmt_query_single`/`db_stmt_exec` string binding (type 2) now takes the
-  `char *` value directly instead of `char **`. Callers were passing `&var`
-  where `var` was a `char[]` array (e.g. `g_bridge.quarantine_table` is
-  `char[64]`), so `strlen(*val)` read the array contents as a garbage pointer.
-  Fixed `bind_param` to accept `char *` and updated all ~90 call sites to pass
-  the string directly. Regression test added to `test_dpi_bridge.c` using a
-  `char[64]` table name. Quarantine events now reach `ensure_system_set` +
-  `insert_element`, populating both the DB `nft_set_elements` row and the
-  kernel `@dpi_quarantine4/6` set via immediate `nft -f` push.
-
-- Timed named-set elements no longer resurrect after expiring in the kernel
-  or reset to full timeout on a full firewall apply. `load_table_sets`
-  (`nft.c`) now filters out expired `nft_set_elements` rows and renders each
-  surviving timed element with its remaining TTL
-  (`timeout_secs - TIMESTAMPDIFF(SECOND, created_at, NOW())`, floored at 1s),
-  and `dpi_bridge` `insert_element` refreshes `created_at=CURRENT_TIMESTAMP`
-  on `ON DUPLICATE KEY UPDATE` so re-quarantining an IP restarts its DB TTL
-  window alongside the kernel timeout refresh.
-
-- `nftmc-dpi` now reloads the last applied policy artifact on restart instead
-  of silently starting with an empty policy (found during M2-5 lab bring-up on
-  `fw-a`). `nftmc-api` runs with `Group=www-data` (`SupplementaryGroups=nftmc`),
-  so `dpi_policy.json` created with plain `open(..., 0640)` inherited group
-  `www-data` and `nftmc-dpi` (member of group `nftmc`, not `www-data`) got
-  `EACCES` reading `/var/lib/nftmc/dpi/dpi_policy.json` after a restart.
-  `dpi_write_policy_artifact` now writes via temp file + `fsync` + atomic
-  `rename`, explicitly `fchown`s group `nftmc` and `fchmod`s `0640` (and
-  `chown`s `/var/lib/nftmc/dpi` group `nftmc` when needed). Also
-  `policy_store_load` now reports the real reason (`cannot read artifact ...:
-  Permission denied` / `Is a directory`) instead of `no artifact` for every
-  read failure, and checks `ferror()` after `fread()`. Artifact reads now use
-  `fstat()` (regular files only, capped at 16 MiB) instead of `fseek`/`ftell`,
-  which could return `LONG_MAX` on directories under some filesystems.
-
-- `nftmc-dpi` control socket group ownership now actually applies to the
-  on-disk socket (`chown(cs->socket_path, -1, gid)` instead of `fchown(lfd)`).
-  `fchown()` on an `AF_UNIX` socket descriptor only changes the anonymous
-  `sockfs` inode, leaving the filesystem socket created by `bind(2)` owned
-  by `nftmc-dpi:nftmc-dpi` mode `0660` — so the co-located `nftmc-api`
-  (user/group `nftmc`) got `EACCES` ("Permission denied") both from the DPI
-  feature gate and from the quarantine/policy bridge, found during M2-5 lab
-  bring-up on `fw-a`. Added `control_set_socket_owner()` and regression tests
-
-- `nftmc-dpi` shutdown now calls `config_free(cfg)` to release the
-  configuration loaded at startup. Previously the `config_t` and its
-  string values were never freed, causing valgrind to report definitely
-  lost (24 bytes) and indirectly lost (475 bytes) from `config_load`.
-  After the fix: definitely lost 0 bytes, indirectly lost 0 bytes. The
-  remaining "possibly lost: 272 bytes" is a known glibc `pthread_create`
-  TLS allocation false positive (see `deploy/valgrind-nftmc-dpi.supp`).
-  checking the on-disk `stat().st_gid` and `0660` mode.
-
-- Quarantine feedback loop now enforces in **kernel nftables**, not just the
-  DB (ROADMAP-2.0 Milestone 2 lab gate): `dpi_bridge` pushes an atomic
-  idempotent `nft -f` batch (`add table` / `add set … flags timeout` / `add
-  element … { <ip> timeout <N>s }` via the existing `nft_apply_file` sudoers
-  path) as soon as a quarantine event is processed, in addition to the DB
-  `nft_sets` / `nft_set_elements` upsert (which keeps future full applies in
-  sync). Table family is read from `nft_tables` (validated `ip`/`ip6`/`inet`),
-  IPs are `inet_pton`/`inet_ntop`-canonicalized (no raw event strings reach
-  the script), and kernel pushes are deduplicated per IP over a 3s cooldown.
-- `dpi_bridge` resident session no longer disconnects and reconnects every
-  ~3 seconds: previously `SO_RCVTIMEO` was 1000 ms while the daemon's default
-  heartbeat interval is 5000 ms, so idle `read_line()` timeouts tore down and
-  rebuilt the session in a loop and quarantine broadcasts were regularly
-  missed. Replaced with a `poll()`-driven buffered `session_next_line()`
-  reader (500 ms tick) where idle timeouts never close the connection and
-  partial lines are never discarded on timeout; reconnects happen only on
-  EOF/socket error. `dpi_bridge` quarantine tests now cover nft batch
-  rendering/injection rejection, kernel push via an injected executor hook
-  (`dpi_bridge_set_nft_apply_hook`), dedup/temp-file cleanup/failure paths and
-  session survival across >2s idle gaps.
-- `nftmc-dpi` NFQUEUE verdict path now passes the **L4 transport payload**
-  (`dpi_flow_l7_payload()`: past the IPv4 IHL or IPv6 header + extension
-  headers and the TCP data offset / 8-byte UDP header) to the TLS/HTTP/DNS
-  dissectors instead of the start of the IP packet, where the IP header
-  (e.g. `0x45`) prevented TLS matches and caused bogus HTTP attempts.
-  Previously L7 `l7_match` / quarantine rules could never match on live
-  traffic. Also fixed IPv6 extension-header length math in
-  `dpi_flow_from_packet()` (`Hdr Ext Len` is in 8-octet units *excluding* the
-  first 8 octets, i.e. `(len + 1) * 8`, previously `(len + 2) * 8` which read
-  L4 ports 8 bytes past the transport header when extension headers were
-  present). Added L4 slicing + slice-to-dissector-to-verdict unit tests.
-- `nftmc-dpi` fail-open hardening for stop **and hang** (ROADMAP-2.0 M2 exit
-  gate): liveness now tracks separate control and NFQUEUE worker epochs
-  (control epoch beeped by the periodic tick thread even with zero client
-  requests or `heartbeat_interval_ms = 0`, previously an idle daemon could
-  self-kill; tick thread joins promptly on shutdown). The daemon now speaks
-  `sd_notify` over `$NOTIFY_SOCKET` directly (no libsystemd dependency):
-  `READY=1` once socket + worker are up, `WATCHDOG=1` every
-  `watchdog_timeout_ms/2`, `STOPPING=1` on clean shutdown; unit switched to
-  `Type=notify` with `WatchdogSec=20s` and `WatchdogSignal=SIGKILL` so a
-  frozen or `SIGSTOP`'d daemon is killed by systemd within `WatchdogSec` and
-  its NFQUEUE socket closes (`queue … bypass` fails traffic open). SIGTERM/
-  SIGINT are now blocked before spawning threads so `sigwait()` performs
-  deterministic clean shutdown instead of leaving unblocked worker threads
-  to take the signal with default disposition. New ctest coverage for dual
-  epochs, notify datagrams and idle control liveness.
-- CI: new `dpi-build` job builds and runs ctest with `-DENABLE_DPI=ON`
-  (`libnetfilter-queue-dev`, `libmnl-dev`) so the NFQUEUE worker (`nfqueue.c`)
-  and the full `nftmc-dpi` binary are compiled in CI, not only locally.
-
-### Added
 - Control-plane DPI bridge (ROADMAP-2.0 Milestone 2): `dpi_bridge` in
   `nftmc-api` keeps a resident session to the daemon's control socket —
   heartbeats (liveness) + quarantine events. Every quarantine event is
@@ -290,7 +187,181 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kernel steering rules + the userspace policy artifact lands in the next
   Milestone 1 PR. New ctest suite `ast_v2_validation`.
 
+- `deploy/tests/test-tenant-isolation.sh`: ctest-wired live smoke test that a
+  viewer/operator of one tenant cannot read or modify another tenant's tables,
+  chains, rules or audit log (C-01/H-04/H-07 regressions). Uses per-run unique
+  resource names and cleans up both tenants, so it is safely repeatable.
+- `deploy/tests/test-webhook-smoke.sh`: ctest-wired live smoke test that
+  webhook channels reject `http://`, loopback, link-local (169.254.169.254) and
+  IPv6-loopback targets, and that the API stays healthy afterwards.
+- CI `sanitizers` job (`.github/workflows/ci.yml`): builds and runs the unit
+  tests under AddressSanitizer and ThreadSanitizer; failures fail the job.
+- Terminal WebSocket opens are audited (`GET /api/v1/terminal` upgrade) so
+  interactive access is recorded like every other mutating request.
+
+### Changed
+- Project version is **2.0.1** (the production-ready `v2.0.x` release line).
+  `deploy/make-tarball.sh`, `deploy/make-deb.sh` and
+  `deploy/make-source-deb.sh` now derive their default version from
+  `CMakeLists.txt`, and `dist/SHA256SUMS` covers the current version's release
+  artifacts.
+- `deploy/install.sh` enables `-DENABLE_DPI=ON` for source builds when the
+  DPI development libraries are present and installs/restarts `nftmc-dpi` only
+  when the binary reports NFQUEUE support; a userspace-only skeleton is never
+  installed, keeping the apply-time DPI feature gate fail-closed.
+- Documentation refresh for v2.0.1: README, QUICKSTART, INSTALL, UPGRADE,
+  API, SECURITY and NFTMC-DPI docs now match the shipped DPI CLI, packaging
+  layout, current version and the no-default-credential install flow.
+
+- `docs/FAILOVER-SLO.md`: revised the HA RTO from an unrealistic ≤ 10 s to
+  **≤ 300 s** for cold-standby fenced auto-promotion (Scenario 1 measured
+  ~120–180 s), with the RPO guarantee carrying the integrity requirement and
+  tuning notes for tightening later. Updated the probe harness docs
+  (`--max-gap`, new `down_at_end`/`trailing_outage_s` fields) and pass criteria.
+- `docs/CHAOS-SOAK-REPORT.md`: recorded the **full** tier3-dc HA chaos gate —
+  all four scenarios executed against the revised ≤ 300 s RTO plus a fleet soak.
+  Results: RTO met in every failover window (62 s, 78 s), 0 re-logins, zero
+  split-brain, and promotion always gated on a *verified* fence (refused when
+  fencing could not be verified; the returning primary stays fenced). WebSocket
+  terminal reconnect is measured (13.85 s ≤ 30 s, via `deploy/terminal-probe.py`).
+  The **fleet soak** enrolled the 3-node nftmc-manageable server fleet
+  (mmr-a, srv-main-01, srv-main-02) over mTLS and drove it under ~20 min of
+  feed-sync (file-feed fetches, 0 rejected) + fleet-management load: stable
+  RSS/FD (no leak), accurate audit growth, fleet online 20/20. Gate decision:
+  **PASS** — a literal 12-node nftmc soak is not physical on this host (network
+  appliances don't run nftmc), so the soak ran on the 3-node server fleet; full
+  firewall rollout execution (apply→nftables) is a noted follow-up.
+
 ### Fixed
+- `nftmc-dpi --version` no longer starts a second daemon (which could rebind
+  `/run/nftmc-dpi/control.sock` as root and break socket ownership); it prints
+  the version/features and exits immediately.
+- Release tarballs and source packages exclude local editor save files
+  (`nano.*.save`) and build artifacts. `.deb` postinst preserves root ownership
+  and `0755` mode on `/opt/nftmc/bin/nftmc-dpi` so the unprivileged
+  `nftmc-dpi` service user can execute it. Release scripts check for `rsync`
+  and `dpkg-deb` up front instead of failing partway through packaging.
+- `dpi_bridge` control-socket writes use `MSG_NOSIGNAL`, so a daemon closing
+  mid-write returns `EPIPE` instead of terminating the API with `SIGPIPE`
+  (also hardens the `dpi_bridge` unit test against a rare fork/write race).
+
+- `nftmc-dpi` TLS ClientHello dissector now reads the 5-octet TLS record
+  header correctly: `length` is bytes 3–4 (`legacy_record_version` is bytes
+  1–2), not bytes 1–2. Previously `reclen` was read from `0x0301` as 769, so
+  every real-world ClientHello with a handshake body larger than 765 bytes
+  (typical TLS 1.3 ClientHello with key_share) failed dissection and was
+  failed open without matching `l7_match` rules. The unit-test ClientHello
+  builder shared the transposed header layout and now writes RFC 8446 record
+  headers, with regression tests for >769-byte TLS 1.3 ClientHellos and
+  mismatched record lengths.
+- `nftmc-dpi` NFQUEUE verdict return check now treats `< 0` (not `!= 0`) as
+  failure: libnetfilter_queue's `nfq_set_verdict` returns the byte count from
+  `nfnl_sendiov`/`sendmsg` on success, which caused `verdict failed: Success`
+  to be logged for every single inspected packet.
+
+- `nftmc-api` DPI bridge no longer SIGSEGVs when handling quarantine events.
+  `db_stmt_query_single`/`db_stmt_exec` string binding (type 2) now takes the
+  `char *` value directly instead of `char **`. Callers were passing `&var`
+  where `var` was a `char[]` array (e.g. `g_bridge.quarantine_table` is
+  `char[64]`), so `strlen(*val)` read the array contents as a garbage pointer.
+  Fixed `bind_param` to accept `char *` and updated all ~90 call sites to pass
+  the string directly. Regression test added to `test_dpi_bridge.c` using a
+  `char[64]` table name. Quarantine events now reach `ensure_system_set` +
+  `insert_element`, populating both the DB `nft_set_elements` row and the
+  kernel `@dpi_quarantine4/6` set via immediate `nft -f` push.
+
+- Timed named-set elements no longer resurrect after expiring in the kernel
+  or reset to full timeout on a full firewall apply. `load_table_sets`
+  (`nft.c`) now filters out expired `nft_set_elements` rows and renders each
+  surviving timed element with its remaining TTL
+  (`timeout_secs - TIMESTAMPDIFF(SECOND, created_at, NOW())`, floored at 1s),
+  and `dpi_bridge` `insert_element` refreshes `created_at=CURRENT_TIMESTAMP`
+  on `ON DUPLICATE KEY UPDATE` so re-quarantining an IP restarts its DB TTL
+  window alongside the kernel timeout refresh.
+
+- `nftmc-dpi` now reloads the last applied policy artifact on restart instead
+  of silently starting with an empty policy (found during M2-5 lab bring-up on
+  `fw-a`). `nftmc-api` runs with `Group=www-data` (`SupplementaryGroups=nftmc`),
+  so `dpi_policy.json` created with plain `open(..., 0640)` inherited group
+  `www-data` and `nftmc-dpi` (member of group `nftmc`, not `www-data`) got
+  `EACCES` reading `/var/lib/nftmc/dpi/dpi_policy.json` after a restart.
+  `dpi_write_policy_artifact` now writes via temp file + `fsync` + atomic
+  `rename`, explicitly `fchown`s group `nftmc` and `fchmod`s `0640` (and
+  `chown`s `/var/lib/nftmc/dpi` group `nftmc` when needed). Also
+  `policy_store_load` now reports the real reason (`cannot read artifact ...:
+  Permission denied` / `Is a directory`) instead of `no artifact` for every
+  read failure, and checks `ferror()` after `fread()`. Artifact reads now use
+  `fstat()` (regular files only, capped at 16 MiB) instead of `fseek`/`ftell`,
+  which could return `LONG_MAX` on directories under some filesystems.
+
+- `nftmc-dpi` control socket group ownership now actually applies to the
+  on-disk socket (`chown(cs->socket_path, -1, gid)` instead of `fchown(lfd)`).
+  `fchown()` on an `AF_UNIX` socket descriptor only changes the anonymous
+  `sockfs` inode, leaving the filesystem socket created by `bind(2)` owned
+  by `nftmc-dpi:nftmc-dpi` mode `0660` — so the co-located `nftmc-api`
+  (user/group `nftmc`) got `EACCES` ("Permission denied") both from the DPI
+  feature gate and from the quarantine/policy bridge, found during M2-5 lab
+  bring-up on `fw-a`. Added `control_set_socket_owner()` and regression tests
+  checking the on-disk `stat().st_gid` and `0660` mode.
+
+- `nftmc-dpi` shutdown now calls `config_free(cfg)` to release the
+  configuration loaded at startup. Previously the `config_t` and its
+  string values were never freed, causing valgrind to report definitely
+  lost (24 bytes) and indirectly lost (475 bytes) from `config_load`.
+  After the fix: definitely lost 0 bytes, indirectly lost 0 bytes. The
+  remaining "possibly lost: 272 bytes" is a known glibc `pthread_create`
+  TLS allocation false positive (see `deploy/valgrind-nftmc-dpi.supp`).
+
+- Quarantine feedback loop now enforces in **kernel nftables**, not just the
+  DB (ROADMAP-2.0 Milestone 2 lab gate): `dpi_bridge` pushes an atomic
+  idempotent `nft -f` batch (`add table` / `add set … flags timeout` / `add
+  element … { <ip> timeout <N>s }` via the existing `nft_apply_file` sudoers
+  path) as soon as a quarantine event is processed, in addition to the DB
+  `nft_sets` / `nft_set_elements` upsert (which keeps future full applies in
+  sync). Table family is read from `nft_tables` (validated `ip`/`ip6`/`inet`),
+  IPs are `inet_pton`/`inet_ntop`-canonicalized (no raw event strings reach
+  the script), and kernel pushes are deduplicated per IP over a 3s cooldown.
+- `dpi_bridge` resident session no longer disconnects and reconnects every
+  ~3 seconds: previously `SO_RCVTIMEO` was 1000 ms while the daemon's default
+  heartbeat interval is 5000 ms, so idle `read_line()` timeouts tore down and
+  rebuilt the session in a loop and quarantine broadcasts were regularly
+  missed. Replaced with a `poll()`-driven buffered `session_next_line()`
+  reader (500 ms tick) where idle timeouts never close the connection and
+  partial lines are never discarded on timeout; reconnects happen only on
+  EOF/socket error. `dpi_bridge` quarantine tests now cover nft batch
+  rendering/injection rejection, kernel push via an injected executor hook
+  (`dpi_bridge_set_nft_apply_hook`), dedup/temp-file cleanup/failure paths and
+  session survival across >2s idle gaps.
+- `nftmc-dpi` NFQUEUE verdict path now passes the **L4 transport payload**
+  (`dpi_flow_l7_payload()`: past the IPv4 IHL or IPv6 header + extension
+  headers and the TCP data offset / 8-byte UDP header) to the TLS/HTTP/DNS
+  dissectors instead of the start of the IP packet, where the IP header
+  (e.g. `0x45`) prevented TLS matches and caused bogus HTTP attempts.
+  Previously L7 `l7_match` / quarantine rules could never match on live
+  traffic. Also fixed IPv6 extension-header length math in
+  `dpi_flow_from_packet()` (`Hdr Ext Len` is in 8-octet units *excluding* the
+  first 8 octets, i.e. `(len + 1) * 8`, previously `(len + 2) * 8` which read
+  L4 ports 8 bytes past the transport header when extension headers were
+  present). Added L4 slicing + slice-to-dissector-to-verdict unit tests.
+- `nftmc-dpi` fail-open hardening for stop **and hang** (ROADMAP-2.0 M2 exit
+  gate): liveness now tracks separate control and NFQUEUE worker epochs
+  (control epoch beeped by the periodic tick thread even with zero client
+  requests or `heartbeat_interval_ms = 0`, previously an idle daemon could
+  self-kill; tick thread joins promptly on shutdown). The daemon now speaks
+  `sd_notify` over `$NOTIFY_SOCKET` directly (no libsystemd dependency):
+  `READY=1` once socket + worker are up, `WATCHDOG=1` every
+  `watchdog_timeout_ms/2`, `STOPPING=1` on clean shutdown; unit switched to
+  `Type=notify` with `WatchdogSec=20s` and `WatchdogSignal=SIGKILL` so a
+  frozen or `SIGSTOP`'d daemon is killed by systemd within `WatchdogSec` and
+  its NFQUEUE socket closes (`queue … bypass` fails traffic open). SIGTERM/
+  SIGINT are now blocked before spawning threads so `sigwait()` performs
+  deterministic clean shutdown instead of leaving unblocked worker threads
+  to take the signal with default disposition. New ctest coverage for dual
+  epochs, notify datagrams and idle control liveness.
+- CI: new `dpi-build` job builds and runs ctest with `-DENABLE_DPI=ON`
+  (`libnetfilter-queue-dev`, `libmnl-dev`) so the NFQUEUE worker (`nfqueue.c`)
+  and the full `nftmc-dpi` binary are compiled in CI, not only locally.
+
 - `deploy/install.sh` prebuilt-tarball path (#7): a fresh install from the
   pre-compiled binary tarball died with `Prebuilt binary missing at
   /opt/nftmc/bin/nftmc-api` — the script only ever looked for a binary
@@ -324,26 +395,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trailing outages are captured; the summary gains `down_at_end` and
   `trailing_outage_s`. Validated live: a ~7 s panel API stop is now reported
   as `max_gap≈9.3s` and correctly flagged as an SLO violation.
-
-### Changed
-- `docs/FAILOVER-SLO.md`: revised the HA RTO from an unrealistic ≤ 10 s to
-  **≤ 300 s** for cold-standby fenced auto-promotion (Scenario 1 measured
-  ~120–180 s), with the RPO guarantee carrying the integrity requirement and
-  tuning notes for tightening later. Updated the probe harness docs
-  (`--max-gap`, new `down_at_end`/`trailing_outage_s` fields) and pass criteria.
-- `docs/CHAOS-SOAK-REPORT.md`: recorded the **full** tier3-dc HA chaos gate —
-  all four scenarios executed against the revised ≤ 300 s RTO plus a fleet soak.
-  Results: RTO met in every failover window (62 s, 78 s), 0 re-logins, zero
-  split-brain, and promotion always gated on a *verified* fence (refused when
-  fencing could not be verified; the returning primary stays fenced). WebSocket
-  terminal reconnect is measured (13.85 s ≤ 30 s, via `deploy/terminal-probe.py`).
-  The **fleet soak** enrolled the 3-node nftmc-manageable server fleet
-  (mmr-a, srv-main-01, srv-main-02) over mTLS and drove it under ~20 min of
-  feed-sync (file-feed fetches, 0 rejected) + fleet-management load: stable
-  RSS/FD (no leak), accurate audit growth, fleet online 20/20. Gate decision:
-  **PASS** — a literal 12-node nftmc soak is not physical on this host (network
-  appliances don't run nftmc), so the soak ran on the 3-node server fleet; full
-  firewall rollout execution (apply→nftables) is a noted follow-up.
 
 ### Security
 - **Bearer tokens are hashed at rest.** `sessions.id` now stores the SHA-256
@@ -382,19 +433,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Replication user scope.** `replication.sh` creates the replication user for
   `127.0.0.1` (the SSH tunnel endpoint) instead of `%`, and `promote` no longer
   runs `RESET MASTER`.
-
-### Added
-- `deploy/tests/test-tenant-isolation.sh`: ctest-wired live smoke test that a
-  viewer/operator of one tenant cannot read or modify another tenant's tables,
-  chains, rules or audit log (C-01/H-04/H-07 regressions). Uses per-run unique
-  resource names and cleans up both tenants, so it is safely repeatable.
-- `deploy/tests/test-webhook-smoke.sh`: ctest-wired live smoke test that
-  webhook channels reject `http://`, loopback, link-local (169.254.169.254) and
-  IPv6-loopback targets, and that the API stays healthy afterwards.
-- CI `sanitizers` job (`.github/workflows/ci.yml`): builds and runs the unit
-  tests under AddressSanitizer and ThreadSanitizer; failures fail the job.
-- Terminal WebSocket opens are audited (`GET /api/v1/terminal` upgrade) so
-  interactive access is recorded like every other mutating request.
 
 ## [1.0.0] - 2026-12-27
 

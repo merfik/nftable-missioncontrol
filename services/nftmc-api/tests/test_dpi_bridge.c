@@ -4,6 +4,7 @@
  * policy push + the resident session (heartbeat tracking, quarantine event
  * handling). Fake daemons via fork; no DB, no root, no daemon binary. */
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -196,6 +197,7 @@ static void script_idle_session(int lfd) {
 }
 
 int main(void) {
+    signal(SIGPIPE, SIG_IGN);
     char path[128];
     dpi_bridge_config_t cfg;
 

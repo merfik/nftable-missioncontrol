@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 
 # nftmc-dpi — standalone DPI inspection daemon (ROADMAP-2.0 Milestone 2).
-# The skeleton (control socket, policy store, self-watchdog) has no external
-# dependencies and builds by default; the NFQUEUE worker (Milestone 2, later
-# PR) joins behind the ENABLE_DPI library detection in the root CMakeLists.
+# Control socket, policy store, dissectors, verdict matcher and self-watchdog
+# build without external dependencies; the NFQUEUE worker joins behind the
+# ENABLE_DPI library detection in the root CMakeLists.
 
 add_library(nftmc_dpi STATIC
     control.c

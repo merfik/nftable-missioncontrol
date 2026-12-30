@@ -172,7 +172,7 @@ In the rule AST, `{"@set":"blocked4"}` as a match `right` value (for example
 with `op:"in"` or `"!="`) renders `@blocked4`; inline `{"set":[...]}` remains
 unchanged.
 
-#### System-owned sets (v1.2.0+)
+#### System-owned sets (v2.0+)
 
 Some sets belong to nftmc itself, not to tenant configuration. The
 `nftmc-dpi` quarantine feedback loop (ROADMAP-2.0 Milestone 2) provisions
@@ -197,7 +197,8 @@ Semantics:
   them as `@dpi_quarantine4`).
 
 The quarantine feedback loop itself (daemon verdict → element insertion with
-timeout + its own audit trail) lands with the `nftmc-dpi` daemon.
+timeout + its own audit trail) is implemented by the `nftmc-dpi` daemon (see
+[NFTMC-DPI.md](NFTMC-DPI.md)).
 
 ### Export / import
 
@@ -257,7 +258,7 @@ new history snapshot records the rollback. Rollback is gateable via the
 that full script, so sets survive backup/restore. Backup/restore paths must be
 under `/var/lib/nftmc/`.
 
-### AST v2 DPI statements & split compilation (v1.1.0+)
+### AST v2 DPI statements & split compilation (v2.0+)
 
 Rules may carry AST v2 statements describing inspection intent (schemas in
 `services/nftmc-api/modules/firewall/dpi.h`; strictly validated — exact key
@@ -266,10 +267,10 @@ sets, charset/length caps, wildcard or regcomp-checked regexes):
 | Type | Purpose | Kernel effect on apply |
 |------|---------|------------------------|
 | `dpi` mode `queue` | NFQUEUE steering | `ct mark set <id> queue num <N> bypass` |
-| `dpi` mode `tproxy` | TPROXY to the local DPI listener | `ct mark set <id> tproxy to :<port> meta mark set 0x1` (+ `ip daddr != @tls_bypass4` / `ip6 daddr != @tls_bypass6` guard when the table family matches; in `inet` the exclusions ride in the policy artifact — userspace enforcement until Milestone 2) |
+| `dpi` mode `tproxy` | TPROXY to the local DPI listener | `ct mark set <id> tproxy to :<port> meta mark set 0x1` (+ `ip daddr != @tls_bypass4` / `ip6 daddr != @tls_bypass6` guard when the table family matches; in `inet` the exclusions ride in the policy artifact for userspace enforcement) |
 | `tls_inspect` | TLS inspection policy (SNI pattern/regex or bypass) | none (userspace) |
 | `l7_match` | layer-7 match (`==`/`!=`/`=~`/`!~`) | none (userspace) |
-| `quarantine` | quarantine action (host/flow, drop/mark) | none (userspace; set system-owned from M2) |
+| `quarantine` | quarantine action (host/flow, drop/mark) | none (userspace; system-owned set) |
 
 A rule with v2 statements compiles into **two artifacts from one deterministic
 pass**: the kernel steering text in the rendered nft script, and a policy
@@ -289,7 +290,7 @@ order — see [FIREWALL-MARKS.md](FIREWALL-MARKS.md)).
   comment-only line (`# dpi policy-only rule id=N`) — valid nft, honest error
   attribution.
 
-### DPI feature gate (v1.1.0+)
+### DPI feature gate (v2.0+)
 
 Because applying DPI statements steers traffic into the userspace inspection
 path, a **live** `/apply` or `/rollback` of a ruleset containing such
@@ -309,11 +310,12 @@ to `dpi_control_socket` and sends `{"hello":1}`; the daemon answers
 | `dpi_proto_min` | `1` | minimum daemon protocol version accepted |
 | `dpi_probe_timeout_ms` | `250` | probe answer timeout |
 
-The daemon itself lands with Milestone 2 (v1.2.0); until then the gate is
-permanently closed for DPI statements by design (no black-holing steering
-rules nothing can execute).
+The `nftmc-dpi` daemon ships with the v2.0 release packages and is installed
+by `deploy/install.sh` when built with NFQUEUE support. If no daemon is
+installed or running, the gate stays closed for live DPI applies by design
+(no black-holing steering rules nothing can execute).
 
-### Quarantine feedback loop (v1.2.0+)
+### Quarantine feedback loop (v2.0+)
 
 With the daemon running, the full loop is live:
 

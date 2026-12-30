@@ -1,12 +1,14 @@
 # nftable-missioncontrol v2 - Full Server Management Platform
 
-> **Status (v1.0.0, 2026-12):** This is the original v2 plan and is kept for
-> history; it is superseded by [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-> and [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md). The shipped design is a
-> single C `nftmc-api` plus modules, a vanilla-JS frontend, and a
-> certificate-based cluster in which the main panel proxies to each node's own
-> API over mTLS - **no Go services and no agent** (the "agent"/"cluster-api"
-> phases below were never built as described).
+> **Status (v2.0.1, 2026-12-30):** This is the original v2 plan and is kept for
+> history; it is superseded by [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
+> [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md) and
+> [docs/ROADMAP-2.0.md](docs/ROADMAP-2.0.md). The shipped design is a single C
+> `nftmc-api` plus modules, a vanilla-JS frontend, a standalone C17
+> `nftmc-dpi` NFQUEUE inspection daemon, and a certificate-based cluster in
+> which the main panel proxies to each node's own API over mTLS - **no Go
+> services and no agent** (the "agent"/"cluster-api" phases below were never
+> built as described).
 >
 > Shipped through v1.0.0: terminal, logs, diagnostics, RBAC, audit, cluster
 > registry/proxy/health, manual promotion and remote terminals; first-class

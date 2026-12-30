@@ -24,7 +24,8 @@ cd "$SRC"
 apt-get update
 apt-get install -y --no-install-recommends \
     nftables mariadb-server nginx \
-    build-essential cmake pkg-config libmariadb-dev libssl-dev curl
+    build-essential cmake pkg-config libmariadb-dev libssl-dev \
+    libnetfilter-queue-dev libmnl-dev curl
 ```
 
 `nginx` can be omitted on a node that will not expose the API over HTTP.
@@ -34,6 +35,9 @@ apt-get install -y --no-install-recommends \
 ```bash
 useradd -r -s /usr/sbin/nologin -d /opt/nftmc nftmc    # if it does not exist yet
 usermod -aG www-data nftmc
+# only when building the NFQUEUE-enabled nftmc-dpi daemon:
+useradd -r -s /usr/sbin/nologin -d /opt/nftmc nftmc-dpi
+usermod -aG nftmc nftmc-dpi
 ```
 
 ## 3. Create directories
@@ -70,32 +74,56 @@ Authentication is `unix_socket`: the OS user `nftmc` maps to the DB user
 
 ```bash
 mariadb -u root nftmc < deploy/schema.sql
-# only needed when upgrading a database created before these columns/tables existed
-# (each file is idempotent):
-for m in deploy/migrate_*.sql; do mariadb -u root nftmc < "$m"; done
+# version-gated migrations (also done automatically by deploy/install.sh):
+mariadb -u root nftmc -e "CREATE TABLE IF NOT EXISTS schema_migrations (
+  id INT PRIMARY KEY AUTO_INCREMENT,
+  name VARCHAR(128) NOT NULL UNIQUE,
+  applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB;"
+for m in $(printf '%s\n' deploy/migrate_v*.sql | sort -V); do
+    name=$(basename "$m")
+    applied=$(mariadb -u root nftmc -N -B -e \
+        "SELECT COUNT(*) FROM schema_migrations WHERE name='$name'")
+    if [ "${applied:-0}" = 0 ]; then
+        mariadb -u root nftmc < "$m"
+        mariadb -u root nftmc -e "INSERT INTO schema_migrations (name) VALUES ('$name')"
+    fi
+done
 ```
 
-`schema.sql` is idempotent (`CREATE TABLE IF NOT EXISTS`) and seeds the
-`admin` account and the default tenant.
+`schema.sql` is idempotent (`CREATE TABLE IF NOT EXISTS`), seeds the default
+tenant, and ships **no default credentials**. The `admin` account is created
+in step 14 (or automatically by `deploy/install.sh`).
 
 ## 6. Build from source
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_DPI=ON
 cmake --build build -j"$(nproc)"
 ```
 
-The binary is `build/services/nftmc-api/nftmc-api`. Optional checks:
+The binaries are `build/services/nftmc-api/nftmc-api` and
+`build/services/nftmc-dpi/nftmc-dpi`. `-DENABLE_DPI=ON` requires
+`libnetfilter-queue-dev` and `libmnl-dev`; without them the DPI daemon builds
+without the NFQUEUE worker and must **not** be installed. Optional checks:
 
 ```bash
 ctest --test-dir build --output-on-failure
 ```
 
-## 7. Install the binary
+## 7. Install the binaries
 
 ```bash
 install -m 0750 -o nftmc -g nftmc \
     build/services/nftmc-api/nftmc-api /opt/nftmc/bin/nftmc-api
+
+# Optional DPI daemon (only when built with NFQUEUE support):
+if build/services/nftmc-dpi/nftmc-dpi --version | grep -q '(nfqueue)'; then
+    install -m 0755 -o root -g root \
+        build/services/nftmc-dpi/nftmc-dpi /opt/nftmc/bin/nftmc-dpi
+    install -d -m 0755 -o root -g root /etc/nftmc-dpi
+    install -m 0644 deploy/nftmc-dpi.conf /etc/nftmc-dpi/dpi.conf
+    install -d -m 0750 -o nftmc -g nftmc /var/lib/nftmc/dpi
+fi
 ```
 
 ## 8. Configuration file
@@ -157,7 +185,21 @@ systemctl status nftmc-api --no-pager
 
 Unit summary: runs as `User=nftmc`, `Group=www-data`,
 `RuntimeDirectory=nftmc` (`2750`), `ProtectSystem=full`,
-`ReadWritePaths=/opt/nftmc /var/log/nftmc /run/nftmc`.
+`ReadOnlyPaths=/opt/nftmc`, `ReadWritePaths=/var/log/nftmc /run/nftmc /var/lib/nftmc`.
+
+If the NFQUEUE-enabled `nftmc-dpi` daemon was installed in step 7:
+
+```bash
+install -m 0644 deploy/nftmc-dpi.service /etc/systemd/system/nftmc-dpi.service
+systemctl daemon-reload
+systemctl enable --now nftmc-dpi
+systemctl status nftmc-dpi --no-pager
+```
+
+`nftmc-dpi` runs as `User=nftmc-dpi`, `Group=nftmc-dpi` with
+`SupplementaryGroups=nftmc` and only `CAP_NET_ADMIN`/`CAP_NET_RAW`. Never
+enable a `userspace-only` build — the API's DPI feature gate trusts the
+daemon's hello, so only a binary reporting `(nfqueue)` should be installed.
 
 ## 12. nginx
 
@@ -198,16 +240,20 @@ find /var/www/html/nftmc -type f -exec chmod 0640 {} +
 
 ## 14. Admin password
 
-The `admin` account starts with the schema's seeded hash; set a real
-password immediately. Prefer the stdin variant so the password never
+`schema.sql` ships **no default credential**. Create the `admin` account with
+a strong password (or let `deploy/install.sh` do this with `ADMIN_PASSWORD` or
+a generated random password). Prefer the stdin variant so the password never
 appears in the process list:
 
 ```bash
 HASH=$(printf '%s' 'your-new-password' | /opt/nftmc/bin/nftmc-api --hash-password-stdin)
 mariadb -u root nftmc -e \
-    "UPDATE users SET password_hash='$HASH' WHERE username='admin'; DELETE FROM sessions;"
-# or simply:
-./deploy/updatepasswd.sh
+    "INSERT INTO users (tenant_id,username,password_hash,role)
+     VALUES (1,'admin','$HASH','admin')
+     ON DUPLICATE KEY UPDATE password_hash=VALUES(password_hash), role='admin';
+     DELETE FROM sessions;"
+# or rotate an existing account:
+./deploy/updatepasswd.sh --user admin
 ```
 
 ## 15. Verification
@@ -259,12 +305,25 @@ and `/etc/nftmc/api.conf` must contain `mtls_enabled = true`.
 
 ## 16. Upgrade
 
+The supported upgrade path is `deploy/install.sh` (it takes a pre-upgrade
+database dump, applies version-gated pending migrations, preserves the admin
+password, backs up the previous binaries and restarts the services). Manual
+equivalent:
+
 ```bash
+mysqldump -u root nftmc | gzip > /root/nftmc-pre-upgrade-$(date -u +%Y%m%dT%H%M%SZ).sql.gz
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_DPI=ON
 cmake --build build -j"$(nproc)"
 systemctl stop nftmc-api
+[ -x /opt/nftmc/bin/nftmc-api ] && cp -a /opt/nftmc/bin/nftmc-api /opt/nftmc/bin/nftmc-api.bak
 install -m 0750 -o nftmc -g nftmc build/services/nftmc-api/nftmc-api /opt/nftmc/bin/nftmc-api
+if build/services/nftmc-dpi/nftmc-dpi --version | grep -q '(nfqueue)'; then
+    [ -x /opt/nftmc/bin/nftmc-dpi ] && cp -a /opt/nftmc/bin/nftmc-dpi /opt/nftmc/bin/nftmc-dpi.bak
+    install -m 0755 -o root -g root build/services/nftmc-dpi/nftmc-dpi /opt/nftmc/bin/nftmc-dpi
+    systemctl restart nftmc-dpi
+fi
 mariadb -u root nftmc < deploy/schema.sql
-mariadb -u root nftmc < deploy/migrate_v2_rules_columns.sql   # no-op on new schemas
+# apply pending migrations via the version-gated loop from step 5
 [ -d web ] && { cp -r web/. /var/www/html/nftmc/ && chown -R root:www-data /var/www/html/nftmc; }
 systemctl start nftmc-api
 ```

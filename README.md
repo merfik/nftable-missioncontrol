@@ -5,7 +5,9 @@
 [![Debian](https://img.shields.io/badge/Debian-13_(trixie)-A81D33)](https://www.debian.org/)
 [![C](https://img.shields.io/badge/C-17-blue)](https://en.wikipedia.org/wiki/C_(programming_language))
 
-**Production-grade nftables web GUI** - Manage nftables rules through a modern web interface. Built for Debian 13 (Trixie) with security-first architecture.
+**Production-grade nftables firewall control plane** - Manage nftables rules and multi-node clusters through a hardened web interface, with optional next-generation DPI/NFQUEUE metadata inspection. Built for Debian 13 (Trixie) with security-first architecture.
+
+**Current release: v2.0.1** ([CHANGELOG.md](CHANGELOG.md) · [docs/NFTMC-DPI.md](docs/NFTMC-DPI.md))
 
 ![Firewall rules view](docs/images/firewall.png)
 
@@ -26,9 +28,11 @@ project-authored from the running UI.
 - **Web GUI** - Manage nftables tables, chains, and rules through a responsive browser interface
 - **Zero TCP Ports** - API and MariaDB communicate exclusively via Unix domain sockets
 - **Least Privilege** - Runs as unprivileged `nftmc` user; sudo only for `nft` commands
-- **Audit Logging** - All changes tracked with actor, action, target, timestamp
-- **Backup/Restore** - Export/import nftables configuration
+- **Audit Logging** - All changes tracked with actor, action, target, timestamp; SHA-256 hash-chained and exportable with Ed25519 signatures
+- **Backup/Restore** - Export/import nftables configuration, named sets and histories
 - **Dry-run Apply** - Validate syntax before applying changes
+- **Named Sets & Threat-Intel Feeds** - Timed/interval sets with immutable revisions, provider feeds, allowlists and canary rollout distribution
+- **DPI / NFQUEUE Inspection (v2)** - High-level AST v2 rules (`dpi`, `tls_inspect`, `l7_match`, `quarantine`) compile into kernel steering plus a checksummed policy artifact; the `nftmc-dpi` daemon dissects TLS ClientHello (SNI, ALPN, JA4), HTTP/1.1 and DNS metadata, enforces quarantine via system-owned sets, and fails open with an internal + systemd watchdog
 - **Multi-server Cluster** - Manage nodes from one panel over mutual TLS, with
   no agent on the node and outbound-only connections from the main panel
 - **Groups & Policy Rollouts** - Group and tag nodes, version firewall policy
@@ -47,7 +51,7 @@ project-authored from the running UI.
   keep one slow or unreachable node from stalling the panel
 - **Web Terminal** - Local and per-node shells with idle timeout, per-user
   limits and session auditing
-- **Zero Build Dependencies in Production** - Only runtime libraries required
+- **Zero Build Dependencies in Production** - Release `.deb` / prebuilt tarball ship both `nftmc-api` and the NFQUEUE-enabled `nftmc-dpi`
 
 ## Architecture
 
@@ -71,14 +75,15 @@ project-authored from the running UI.
 ### Automated Installation (Recommended)
 
 Full guide: [docs/INSTALL.md](docs/INSTALL.md). Manual step-by-step:
-[docs/MANUAL-INSTALL.md](docs/MANUAL-INSTALL.md). Multi-VM lab and integration
+[docs/MANUAL-INSTALL.md](docs/MANUAL-INSTALL.md). DPI daemon guide:
+[docs/NFTMC-DPI.md](docs/NFTMC-DPI.md). Multi-VM lab and integration
 testing: [docs/MULTI-VM-LAB.md](docs/MULTI-VM-LAB.md) — the lab harness itself
 lives in [dc3lab-mc](https://github.com/merfik/dc3lab-mc).
 
 ```bash
 # 1. Download and extract
-tar -xzf nftable-missioncontrol-1.0.0.tar.gz
-cd nftable-missioncontrol-1.0.0
+tar -xzf nftable-missioncontrol-2.0.1.tar.gz
+cd nftable-missioncontrol-2.0.1
 
 # 2. Install the control panel (or: --role node for a managed node).
 #    Without ADMIN_PASSWORD a strong random admin password is generated and
@@ -96,10 +101,11 @@ open http://localhost/
 ```
 
 The installer will:
-- Install required packages (nginx, mariadb-server, nftables, build tools, OpenSSL)
-- Create system user `nftmc` with proper permissions
-- Set up MariaDB database with unix_socket authentication
-- Build the C API from source
+- Install required packages (nginx, mariadb-server, nftables, build tools, OpenSSL, DPI headers/libs)
+- Create system users `nftmc` (API) and `nftmc-dpi` (inspection daemon, when built)
+- Set up MariaDB database with unix_socket authentication, schema and version-gated migrations
+- Take a pre-upgrade backup and preserve existing data/admin password on re-runs
+- Build `nftmc-api` and the NFQUEUE-enabled `nftmc-dpi` from source
 - Configure nginx, systemd, sudoers, and tmpfiles
 - Deploy the frontend SPA (main role)
 - Start all services
@@ -118,7 +124,8 @@ If you prefer to install manually or need customization:
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
     nginx mariadb-server nftables \
-    build-essential cmake pkg-config libmariadb-dev libssl-dev openssl
+    build-essential cmake pkg-config libmariadb-dev libssl-dev \
+    libnetfilter-queue-dev libmnl-dev openssl
 ```
 
 #### Create System User
@@ -170,7 +177,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
 
 # Install binary
-sudo install -m 0750 -o nftmc -g nftmc build/nftmc-api /opt/nftmc/bin/nftmc-api
+sudo install -m 0750 -o nftmc -g nftmc build/services/nftmc-api/nftmc-api /opt/nftmc/bin/nftmc-api
 ```
 
 #### Install System Components
@@ -243,31 +250,28 @@ Password: the ADMIN_PASSWORD you set, or the randomly generated password
 
 ## API Reference
 
-Base URL: `http://localhost/api/v1`
+Base URL: `http://localhost/api/v1`. Full request/response schemas are in
+[docs/API.md](docs/API.md).
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/health` | Health check |
-| POST | `/auth/login` | Login (returns token) |
-| GET | `/tables` | List tables |
-| POST | `/tables` | Create table |
-| GET | `/tables/:id` | Get table |
-| PUT | `/tables/:id` | Update table |
-| DELETE | `/tables/:id` | Delete table |
-| GET | `/chains` | List chains |
-| POST | `/chains` | Create chain |
-| GET | `/chains/:id` | Get chain |
-| PUT | `/chains/:id` | Update chain |
-| DELETE | `/chains/:id` | Delete chain |
-| GET | `/rules` | List rules |
-| POST | `/rules` | Create rule |
-| GET | `/rules/:id` | Get rule |
-| PUT | `/rules/:id` | Update rule |
-| DELETE | `/rules/:id` | Delete rule |
-| POST | `/apply` | Apply ruleset (`dry_run`: true/false) |
-| GET | `/audit` | Audit log (last 1000) |
-| GET | `/backup` | Export nftables config |
-| POST | `/restore` | Restore from backup |
+| GET | `/health`, `/health/deep` | Liveness and database-aware health |
+| POST | `/auth/login`, `/auth/logout` | Session login / logout |
+| GET | `/auth/me`, `/auth/sessions` | Current identity and session list |
+| GET/POST | `/firewall/tables` | List/create nftables tables |
+| GET/POST | `/firewall/tables/:id/chains` | List/create chains |
+| GET/POST | `/firewall/chains/:id/rules` | List/create rules (AST or raw) |
+| GET/POST | `/firewall/tables/:id/sets` | Named sets and timed elements |
+| POST | `/firewall/apply` | Dry-run validate or live apply (`dry_run`) |
+| POST | `/firewall/rollback` | Roll back to a previous apply snapshot |
+| GET | `/firewall/export` | Export JSON/nft/DPI policy document |
+| POST | `/firewall/backup`, `/restore` | Back up / restore nftables config |
+| GET/POST | `/feeds` | Threat-intel feeds, revisions, allowlists and rollouts |
+| GET/POST | `/cluster/servers` | Enrolled nodes and health status |
+| GET/POST | `/groups`, `/tags`, `/templates`, `/rollouts` | Policy rollouts |
+| GET/POST | `/alerts`, `/alert-channels`, `/alert-rules` | Operational alerts |
+| GET | `/audit`, `/metrics` | Hash-chained audit log, Prometheus metrics |
+| GET | `/terminal` (WebSocket) | Audited local/remote shell session |
 
 ### Authentication
 
@@ -282,10 +286,14 @@ curl -H "Authorization: Bearer <token>" http://localhost/api/v1/tables
 ### Systemd Service
 
 The service runs as `nftmc` user with:
-- `RuntimeDirectory=nftmc` (mode 0750)
-- `ProtectSystem=full`
-- `ReadWritePaths=/opt/nftmc /var/log/nftmc`
-- `NoNewPrivileges` disabled (required for sudo nft)
+- `RuntimeDirectory=nftmc` (mode 2750, group `www-data`)
+- `ProtectSystem=full`, `ProtectHome`, `PrivateTmp`, kernel/clock/control-group restrictions
+- `ReadOnlyPaths=/opt/nftmc`, `ReadWritePaths=/var/log/nftmc /run/nftmc /var/lib/nftmc`
+- `NoNewPrivileges` left unset because the service invokes `sudo nft`
+
+When built with NFQUEUE support, `nftmc-dpi.service` runs as the dedicated
+`nftmc-dpi` user with `CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW`,
+`ProtectSystem=strict`, `Type=notify` and `WatchdogSec=20s`.
 
 ### Sudoers
 
@@ -293,7 +301,6 @@ The service runs as `nftmc` user with:
 ```
 nftmc ALL=(root) NOPASSWD: /usr/sbin/nft -f *
 nftmc ALL=(root) NOPASSWD: /usr/sbin/nft -c -f *
-nftmc ALL=(root) NOPASSWD: /usr/sbin/nft flush ruleset
 ```
 
 ### tmpfiles
@@ -325,11 +332,14 @@ location /api/ {
 
 - **Zero TCP Listeners** - API and MariaDB use Unix domain sockets only
 - **No Passwords on Disk** - MariaDB auth via `unix_socket` plugin
+- **No Default Credential** - Installer generates a random admin password or uses `ADMIN_PASSWORD`
 - **Prepared Statements** - All SQL uses `mysql_stmt_*` (no injection)
+- **Hashed Sessions & TOTP** - Bearer tokens stored as SHA-256 at rest; optional RFC 6238 MFA with replay protection
 - **Scoped Sudo** - Only exact `nft` commands allowed via sudoers
-- **Unprivileged Service** - Runs as `nftmc` user, no capabilities
-- **Systemd Hardening** - `ProtectSystem=full`, `ReadWritePaths` restricted
-- **File Permissions** - `0660` socket, `0750` directories, `0640` files
+- **Unprivileged Services** - API runs as `nftmc`; DPI daemon runs as `nftmc-dpi` with only `CAP_NET_ADMIN`/`CAP_NET_RAW`
+- **DPI Fail-Open** - Queue `bypass`, bounded fail-open queue, internal + systemd watchdog; policy artifact validated by schema and checksum
+- **Systemd Hardening** - `ProtectSystem`, `ReadWritePaths`, syscall/address-family restrictions
+- **File Permissions** - `0660` sockets, `0750` directories, `0640` sensitive files
 - **nginx Security Headers** - CSP, X-Frame-Options, etc.
 
 ## Backup & Restore
@@ -443,17 +453,32 @@ sudo -u www-data curl --unix-socket /run/nftmc/nftmc.sock http://localhost/api/v
 ### Code Style
 
 - C17 standard
-- `-Wall -Wextra -Wpedantic -Werror=format-security`
-- No external dependencies beyond `libmariadb`, `libssl` and `pthread`
+- `-Wall -Wextra -Wpedantic -Werror`
+- Core dependencies: `libmariadb`, `libssl`, `pthread`; DPI builds additionally use `libnetfilter_queue` and `libmnl`
 
 ## Creating a Release
 
-```bash
-# From repo root
-./deploy/make-tarball.sh 1.0.0
+The versions default to `project(... VERSION ...)` in `CMakeLists.txt`
+(currently **2.0.1**), or pass an explicit version as the first argument.
 
-# Output: dist/nftable-missioncontrol-1.0.0.tar.gz
+```bash
+# Source tarball only:
+./deploy/make-tarball.sh
+# -> dist/nftable-missioncontrol-2.0.1.tar.gz
+
+# Full binary release (Release build, ctest, .deb, prebuilt tarball, source tarball):
+./deploy/make-deb.sh
+
+# Debian source package (.dsc / .orig.tar.gz / .debian.tar.xz):
+./deploy/make-source-deb.sh
+
+# Checksums for the current version's artifacts:
+cat dist/SHA256SUMS
 ```
+
+Build prerequisites for full DPI packaging on Debian 13:
+`build-essential cmake pkg-config libmariadb-dev libssl-dev
+libnetfilter-queue-dev libmnl-dev dpkg-dev debhelper rsync`.
 
 ## File Structure
 
@@ -464,32 +489,38 @@ nftable-missioncontrol/
 ├── services/nftmc-api/
 │   ├── core/                 # main.c, rbac.c, ratelimit.c, audit.c
 │   ├── modules/
-│   │   ├── firewall/         # api.c, nft.c, ast.c, render.c
+│   │   ├── firewall/         # api.c, nft.c, ast.c, dpi*.c, render.c, sets.c
 │   │   ├── network/          # interfaces, routes
 │   │   ├── system/           # systemd units, journal
+│   │   ├── cluster/          # mTLS proxy, circuit breakers, terminal proxy
+│   │   ├── policy/           # groups, templates, canary rollouts
+│   │   ├── feeds/            # threat-intel feeds, allowlists, rollouts
+│   │   ├── approval/         # scoped RBAC and two-person approvals
+│   │   ├── alerts/           # health/drift/expiry alerting
 │   │   └── admin/            # users.c, audit.c (viewer endpoints)
 │   ├── tests/                # ctest suites
 │   ├── auth.c                # login/sessions/mTLS guard
 │   └── db.c                  # schema bootstrap
-├── shared/c/                 # json, http, db, config, password helpers
+├── services/nftmc-dpi/       # NFQUEUE daemon, dissectors, policy store, watchdog
+├── shared/c/                 # json, http, db, config, password, TLS helpers
 ├── ee/                       # optional extra modules (MIT, like the core)
 ├── web/                      # vanilla JS SPA (no build step)
 │   ├── index.html
 │   ├── css/
 │   └── js/{app.js,lib/,modules/}
 ├── deploy/                   # install/verify/updatepasswd/uninstall/mtls/tls
-│   ├── install.sh            # main + node installation
+│   ├── install.sh            # main + node installation (API + DPI daemon)
 │   ├── verify.sh
 │   ├── updatepasswd.sh
 │   ├── uninstall.sh
-│   ├── mtls.sh
-│   ├── tls.sh
+│   ├── mtls.sh / tls.sh
 │   ├── fence.sh / replication.sh / vip.sh / auto-failover.sh   # HA tooling
 │   ├── schema.sql / migrate_*.sql
-│   ├── nftmc-api.service / nftmc-sudoers / nftmc-tmpfiles.conf
+│   ├── nftmc-api.service / nftmc-dpi.service / nftmc-sudoers / nftmc-tmpfiles.conf
+│   ├── make-tarball.sh / make-deb.sh / make-source-deb.sh
 │   └── nginx-nftmc*.conf
-├── docs/                     # API, ARCHITECTURE, DEPLOYMENT, SECURITY, INSTALL, MANUAL-INSTALL, MTLS, MULTI-VM-LAB, HA-REPLICATION, EXTENSIONS, ROADMAP-1.0, ROADMAP-AST
-└── dist/                     # generated tarballs
+├── docs/                     # API, ARCHITECTURE, DEPLOYMENT, SECURITY, INSTALL, NFTMC-DPI, UPGRADE, MTLS, MULTI-VM-LAB, HA-REPLICATION, ROADMAP-2.0, ...
+└── dist/                     # generated release tarballs/.deb/source packages (gitignored)
 ```
 
 ## License
@@ -512,7 +543,8 @@ Contributions are accepted under the same terms - see
 
 - Issues: [GitHub Issues](https://github.com/merfik/nftable-missioncontrol/issues)
 - Documentation: See this README and `docs/`
-- Roadmap: [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md) and
+- Roadmap: [docs/ROADMAP-2.0.md](docs/ROADMAP-2.0.md),
+  [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md) and
   [docs/ROADMAP-AST.md](docs/ROADMAP-AST.md)
 - Architecture: See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 

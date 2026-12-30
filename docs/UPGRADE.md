@@ -23,7 +23,7 @@ migration runs exactly once.
 
 ```bash
 # new code on the host
-git fetch && git checkout v1.0.0        # or unpack the new tarball
+git fetch && git checkout v2.0.1        # or unpack the new tarball
 ./deploy/install.sh --role main --yes   # or --role node --yes
 ```
 
@@ -36,8 +36,14 @@ git fetch && git checkout v1.0.0        # or unpack the new tarball
 3. apply the idempotent base schema;
 4. apply each **pending** migration in order and record it in
    `schema_migrations`;
-5. rebuild/reinstall the binary (source tree) or reuse the packaged binary
+5. rebuild/reinstall the binaries (source tree) or reuse the packaged binaries
    (`.deb`), refresh configuration, systemd units and nginx, then restart.
+
+Source-tree installs compile the NFQUEUE-enabled `nftmc-dpi` daemon when
+`libnetfilter-queue-dev` and `libmnl-dev` are available and install/restart it
+alongside `nftmc-api`; release `.deb` and prebuilt binary tarballs already
+ship it. Previous binaries are kept as `/opt/nftmc/bin/nftmc-api.bak` and
+`/opt/nftmc/bin/nftmc-dpi.bak`.
 
 ## Upgrading a `.deb` install
 
@@ -52,8 +58,11 @@ The package only swaps files; the migration runner above does the schema work.
 
 ```bash
 sudo systemctl status nftmc-api
+# when the DPI daemon is installed:
+sudo systemctl status nftmc-dpi
+/opt/nftmc/bin/nftmc-dpi --version   # -> nftmc-dpi 2.0.1 (nfqueue)
 sudo /usr/share/nftmc/deploy/verify.sh
-curl -s --unix-socket /run/nftmc/nftmc.sock http://localhost/health
+curl -s --unix-socket /run/nftmc/nftmc.sock http://localhost/api/v1/health
 ```
 
 Check the migration log and the applied set:
@@ -81,9 +90,9 @@ sudo mariadb -u root nftmc -e "SELECT name, applied_at FROM schema_migrations OR
 
 ## Rolling back
 
-- **Binary**: `install.sh` saves the previous binary as
-  `/opt/nftmc/bin/nftmc-api.bak`; restore it and restart if the new build
-  misbehaves.
+- **Binaries**: `install.sh` saves the previous binaries as
+  `/opt/nftmc/bin/nftmc-api.bak` (and `nftmc-dpi.bak` when the daemon is
+  replaced); restore them and restart if the new build misbehaves.
 - **Database**: migrations are forward-only. To revert data, restore the
   automatic pre-upgrade dump (or your manual backup):
   ```bash
@@ -102,6 +111,6 @@ and deleting one record re-applies exactly that migration.
 sudo ./deploy/test-migrations.sh
 ```
 
-A full cross-version upgrade test (v0.8.x → v1.0.0) belongs on a lab VM:
+A full cross-version upgrade test (v2.0.0 → v2.0.1, or older → v2.0.1) belongs on a lab VM:
 install the old release, then run the steps above and confirm `verify.sh`
 passes against the upgraded schema.

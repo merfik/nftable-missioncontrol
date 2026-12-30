@@ -9,9 +9,10 @@
  * watchdog exits the process when the main loop goes stale so systemd brings
  * a fresh daemon up and the NFQUEUE `bypass` flag fails traffic open again.
  *
- * The NFQUEUE worker (libnetfilter_queue) joins in the next Milestone 2 step
- * behind the ENABLE_DPI library detection; this skeleton owns the control
- * plane, policy and liveness machinery.
+ * The NFQUEUE worker (libnetfilter_queue) is compiled in with
+ * -DENABLE_DPI=ON; without it the daemon still provides the control/policy
+ * machinery but reports `userspace-only` from --version and is not installed
+ * by deploy/install.sh.
  */
 #include "control.h"
 #include "nfqueue.h"
@@ -33,7 +34,37 @@
 
 #define DEFAULT_CONFIG "/etc/nftmc-dpi/dpi.conf"
 
+static const char *dpi_build_features(void) {
+#ifdef NFTMC_DPI_NFQUEUE
+    return "nfqueue";
+#else
+    return "userspace-only";
+#endif
+}
+
+static void print_usage(FILE *out) {
+    fprintf(out,
+            "Usage: nftmc-dpi [CONFIG_PATH]\n"
+            "       nftmc-dpi --version | -v\n"
+            "       nftmc-dpi --help | -h\n"
+            "\n"
+            "Runs the nftmc DPI inspection daemon (default config: %s).\n"
+            "Build features: %s\n",
+            DEFAULT_CONFIG, dpi_build_features());
+}
+
 int main(int argc, char **argv) {
+    /* CLI utilities must run before daemon startup and never open sockets,
+       bind NFQUEUE or touch the running daemon's control socket. */
+    if (argc >= 2 && (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-v") == 0)) {
+        printf("nftmc-dpi %s (%s)\n", NFTMC_DPI_VERSION, dpi_build_features());
+        return 0;
+    }
+    if (argc >= 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
+        print_usage(stdout);
+        return 0;
+    }
+
     openlog(NFTMC_DPI_NAME, LOG_PID, LOG_DAEMON);
 
     /* Block SIGTERM/SIGINT BEFORE spawning any threads so every worker /

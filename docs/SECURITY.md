@@ -1,6 +1,6 @@
 # Security
 
-Security model of nftable-missioncontrol v1.0.0. For the rule-injection
+Security model of nftable-missioncontrol v2.0.1. For the rule-injection
 details see [ARCHITECTURE.md](ARCHITECTURE.md) and [MTLS.md](MTLS.md).
 
 ## Threat model
@@ -15,6 +15,14 @@ to the service account. Trust boundaries:
 3. **nftmc-api ⇄ MariaDB** - Unix socket, `unix_socket` auth, no passwords.
 4. **nftmc-api ⇄ nft** - the only privileged operation, via exact sudoers
    rules.
+5. **nftmc-api ⇄ nftmc-dpi** - local control socket
+   (`/run/nftmc-dpi/control.sock`, `0660 nftmc:nftmc`), line-delimited JSON.
+   The daemon validates a deterministic, checksummed policy artifact before
+   swapping it atomically and only quarantines canonicalized IP addresses.
+6. **nftmc-dpi ⇄ kernel** - runs as unprivileged `nftmc-dpi` with only
+   `CAP_NET_ADMIN` and `CAP_NET_RAW`; NFQUEUE steering uses queue `bypass`
+   and bounded fail-open (`queue_fail_open=1`) plus internal and systemd
+   watchdogs so the inspection path fails open, never closed.
 
 ## Authentication
 
@@ -91,7 +99,9 @@ with user, tenant, client IP, action, target, status and timestamp -
 including 403 denials, failed logins, rate-limited logins and failed
 `nft -c` validations. The audit viewer is `/api/v1/audit` (admin).
 Limitations: read-only sensitive actions (terminal open, metrics) are not
-audited, and the table currently has no retention policy.
+audited, and the table currently has no retention policy. Audit events from
+the DPI bridge (`dpi.quarantine`) are recorded as system-origin rows and
+participate in the same hash chain.
 
 ## Privilege separation
 
@@ -107,6 +117,13 @@ audited, and the table currently has no retention policy.
   file descriptors closed before exec and a cleared environment. Sessions are
   bounded globally and per user, idle sessions are closed, and open/close
   events are recorded in `terminal_sessions`.
+- The DPI daemon runs as `nftmc-dpi` (member of `nftmc`) with
+  `NoNewPrivileges=true`, `ProtectSystem=strict`, a private `/tmp`, and only
+  `CAP_NET_ADMIN`/`CAP_NET_RAW`; it cannot write anywhere except its runtime
+  directory. The apply-time DPI feature gate fails closed (`409
+  dpi_daemon_required`) unless a daemon with a current protocol version
+  answers on the control socket, and packaging/install never installs a
+  `userspace-only` build as a service.
 
 ## Cluster security
 
@@ -146,7 +163,7 @@ audited, and the table currently has no retention policy.
 
 - [ ] HTTPS enabled (`deploy/tls.sh <domain>`) - the panel must not be used
       over plain HTTP.
-- [ ] Admin password changed from the seeded default (`updatepasswd.sh`).
+- [ ] Admin password rotated from the installer-generated value (`deploy/updatepasswd.sh`).
 - [ ] Optional: mTLS enabled (`mtls.sh enable`) and TOTP activated.
 - [ ] `/etc/nftmc/mtls/ca.key` readable only by root.
 - [ ] Cluster nodes enrolled with `deploy/cluster.sh`; client keys `0600`.

@@ -26,8 +26,8 @@ agent and no inbound connection from a node to the panel. See
 ## Quick start
 
 ```bash
-tar -xzf nftable-missioncontrol-0.7.0.tar.gz
-cd nftable-missioncontrol-0.7.0
+tar -xzf nftable-missioncontrol-2.0.1.tar.gz
+cd nftable-missioncontrol-2.0.1
 
 # Control panel
 sudo ./deploy/install.sh --role main --yes
@@ -112,18 +112,22 @@ ADMIN_PASSWORD='change-me-please' sudo -E ./deploy/install.sh \
 
 1. Installs packages: `nftables`, `mariadb-server`, `nginx` (unless
    `--no-nginx`), `build-essential`, `cmake`, `pkg-config`, `libmariadb-dev`,
-   `libssl-dev`, `curl`, `openssl`.
-2. Creates the unprivileged `nftmc` system user (member of `www-data`).
+   `libssl-dev`, `libnetfilter-queue-dev`, `libmnl-dev`, `curl`, `openssl`.
+2. Creates the unprivileged `nftmc` system user (member of `www-data`) and,
+   when a full DPI build is available, the `nftmc-dpi` daemon user.
 3. Creates `/opt/nftmc/bin`, `/var/log/nftmc`, `/var/lib/nftmc`,
    `/etc/nftmc`, `/etc/nftmc/cluster` (client keys, `0700`) and, on the main
    host, `/var/www/html/nftmc`.
 4. Creates the `nftmc` database and the `nftmc@localhost` MariaDB account with
-   `unix_socket` authentication (no passwords on disk), then applies
-   `deploy/schema.sql` and the idempotent migrations.
-5. Builds `nftmc-api` from source (CMake, Release) and installs it to
-   `/opt/nftmc/bin/nftmc-api` (the previous binary is kept as `.bak`).
-6. Installs `/etc/nftmc/api.conf`, `tmpfiles.d`, narrowed `sudoers` rules,
-   the `cluster.sh` helper and the `systemd` unit, then starts `nftmc-api`.
+   `unix_socket` authentication (no passwords on disk), takes a pre-upgrade
+   backup on existing databases, then applies `deploy/schema.sql` and the
+   version-gated migrations (through schema v16).
+5. Builds `nftmc-api` (CMake, Release) and enables `-DENABLE_DPI=ON` when the
+   DPI dev libraries are present; installs `/opt/nftmc/bin/nftmc-api` and the
+   NFQUEUE-capable `nftmc-dpi` daemon (previous binaries are kept as `.bak`).
+6. Installs `/etc/nftmc/api.conf`, `/etc/nftmc-dpi/dpi.conf`, `tmpfiles.d`,
+   narrowed `sudoers` rules, the `cluster.sh` helper and the `systemd` units,
+   then starts `nftmc-api` (and `nftmc-dpi` when installed).
 7. Configures nginx (full vhost on main, API-only on node) and deploys the web
    frontend on main.
 8. Installs log rotation for `/var/log/nftmc` and a daily backup timer
@@ -135,8 +139,11 @@ configuration without losing the database.
 
 ## First login and password
 
-The schema seeds an `admin` account. Unless `ADMIN_PASSWORD` was provided, the
-password is `admin`:
+`schema.sql` ships **no default credential**. On a fresh install, `install.sh`
+creates the `admin` account with `ADMIN_PASSWORD` if provided, otherwise with
+a strong random password printed once at the end of installation. On upgrades
+the existing admin password hash is kept unless `ADMIN_PASSWORD` is set (use
+it to rotate the password and clear active sessions). Rotate any time with:
 
 ```bash
 sudo ./deploy/updatepasswd.sh
@@ -147,6 +154,21 @@ sudo ./deploy/updatepasswd.sh --user admin --generate
 `updatepasswd.sh` hashes the password (PBKDF2-HMAC-SHA256, 100k iterations),
 updates `users.password_hash` and deletes that user's sessions so every
 browser has to log in again.
+
+## Optional DPI daemon
+
+The installer builds and enables `nftmc-dpi` when `libnetfilter-queue-dev` and
+`libmnl-dev` are available (they are installed by step 1). A userspace-only
+build without NFQUEUE is never installed, so the API's DPI feature gate stays
+fail-closed. Verify the daemon with:
+
+```bash
+/opt/nftmc/bin/nftmc-dpi --version   # -> nftmc-dpi 2.0.1 (nfqueue)
+systemctl status nftmc-dpi
+```
+
+See [NFTMC-DPI.md](NFTMC-DPI.md) for policy configuration, NFQUEUE steering and
+quarantine setup.
 
 ## Verification
 
@@ -192,10 +214,15 @@ password. The API flag is `mtls_enabled` in `/etc/nftmc/api.conf`.
 ## Upgrading
 
 ```bash
-git pull            # or extract the new tarball
+git pull            # or extract the new tarball (v2.0.1)
 sudo ./deploy/install.sh --role main --yes
 sudo ./deploy/verify.sh
 ```
+
+Upgrades take a pre-upgrade database backup, apply pending schema migrations
+(through v16 in 2.0.x), preserve the existing admin password, and refresh the
+API, DPI daemon (when built with NFQUEUE), deploy assets and web UI. See
+[UPGRADE.md](UPGRADE.md) for rollback details.
 
 ## Uninstalling
 

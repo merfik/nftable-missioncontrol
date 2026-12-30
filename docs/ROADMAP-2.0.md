@@ -1,12 +1,19 @@
 # Roadmap to v2.0.0 — DPI & TLS Inspection
 
-Status as of **v1.0.0** (2026-12-27). The v1.0.0 HA chaos/soak gate is closed —
+Status as of **v2.0.1** (2026-12-30). The v1.0.0 HA chaos/soak gate is closed —
 all four scenarios, terminal reconnect, and the fleet soak passed (see
-[CHAOS-SOAK-REPORT.md](CHAOS-SOAK-REPORT.md)). This roadmap tracks the path to
-v2.0.0: deep packet inspection (metadata + full TLS decryption) with the same
-fence-gated, lab-validated reliability bar as v1.0.0. Every milestone has an
-explicit exit gate validated on the [dc3lab-mc](https://github.com/merfik/dc3lab-mc)
-tier3-dc lab. Tracking issues live in the [issue tracker](https://github.com/merfik/nftable-missioncontrol/issues).
+[CHAOS-SOAK-REPORT.md](CHAOS-SOAK-REPORT.md)). v2.0.1 is the production release
+of the **next-generation firewall foundation**: Phase 0 housekeeping, Milestone 1
+(AST v2 compiler, split-target policy artifacts, apply-time feature gate) and
+Milestone 2 (`nftmc-dpi` NFQUEUE/metadata inspection daemon with fail-open
+watchdog, system-owned quarantine sets and the API bridge) are shipped and lab
+verified (see [M2-LAB-REPORT.md](M2-LAB-REPORT.md)). Milestones 3–5 below
+(full TLS decryption proxy, DPI web UI/feeds, and the combined v2 chaos/soak
+gate) remain planned future work. The roadmap tracks deep packet inspection
+(metadata + full TLS decryption) with the same fence-gated, lab-validated
+reliability bar as v1.0.0. Every milestone has an explicit exit gate validated
+on the [dc3lab-mc](https://github.com/merfik/dc3lab-mc) tier3-dc lab. Tracking
+issues live in the [issue tracker](https://github.com/merfik/nftable-missioncontrol/issues).
 
 ## Ground rules (verified against the repo at time of writing)
 
@@ -26,7 +33,7 @@ tier3-dc lab. Tracking issues live in the [issue tracker](https://github.com/mer
   hash-chained audit, mTLS cluster channel, and the v1.0.0 gate harnesses
   (`failover-probe.sh`, `terminal-probe.py`, fleet-soak driver pattern).
 
-## Phase 0 — v1.x housekeeping & pre-v2 groundwork
+## Phase 0 — housekeeping & pre-v2 groundwork (shipped in v2.0.x)
 
 **Goal:** close the remaining v1.0.0 follow-ups before introducing L7/TLS complexity.
 
@@ -47,7 +54,7 @@ tier3-dc lab. Tracking issues live in the [issue tracker](https://github.com/mer
 
 **Exit gate:** #12 and #7 closed; 18 ctest suites green.
 
-## Milestone 1 (v1.1.0) — AST v2 compiler & split-target pipeline
+## Milestone 1 — AST v2 compiler & split-target pipeline (shipped in v2.0.x)
 
 **Goal:** compile high-level L7/DPI statements into kernel nft steering rules
 plus a userspace policy artifact — without needing the DPI daemon running yet.
@@ -74,7 +81,7 @@ plus a userspace policy artifact — without needing the DPI daemon running yet.
 kernel nft script and the userspace DPI policy bundle; DPI statements are
 refused while no daemon is registered; ctest passes 100%.
 
-## Milestone 2 (v1.2.0) — nftmc-dpi daemon foundation (NFQUEUE & metadata DPI)
+## Milestone 2 — nftmc-dpi daemon foundation (NFQUEUE & metadata DPI) (shipped in v2.0.x)
 
 **Goal:** ship the standalone C17 `nftmc-dpi` daemon for plaintext/metadata
 inspection (SNI, ALPN, JA4, HTTP/1.1, DNS) with fail-open safety.
@@ -117,7 +124,7 @@ hanging* the daemon mid-traffic** fails open (`queue … bypass`) with no
 new-connection loss and bounded in-flight loss on dc3lab-mc; the M2 throughput
 target is met and recorded.
 
-## Milestone 3 (v1.3.0) — TLS decryption engine (TPROXY + reverse proxy)
+## Milestone 3 (planned) — TLS decryption engine (TPROXY + reverse proxy)
 
 **Goal:** full OpenSSL 3.x TLS 1.2/1.3 decryption for both transparent gateway
 (TPROXY) and inbound reverse-proxy modes. This is the riskiest milestone —
@@ -155,7 +162,7 @@ plane unaffected; RSS/FD flat at the M2 throughput target.
 **M3b exit gate:** reverse-proxy mode passes the same matrix as M3a; signature
 matches emit events consumable by M4.
 
-## Milestone 4 (v1.4.0) — Control-plane schema, API, feeds & web UI
+## Milestone 4 (planned) — Control-plane schema, API, feeds & web UI
 
 **Goal:** expose full DPI/TLS configuration, signature feeds, approvals, and
 live telemetry in nftmc-api and the vanilla JS frontend.
@@ -186,7 +193,7 @@ live telemetry in nftmc-api and the vanilla JS frontend.
 **Exit gate:** full UI workflow tested across Chromium/Firefox; baseline v3
 round-trip and v2→v3 upgrade tested on the lab; proxy routing verified.
 
-## Milestone 5 (v2.0.0-rc1 → v2.0.0) — HA chaos & soak gate
+## Milestone 5 (future gate) — HA chaos & soak gate
 
 **Goal:** prove v2.0.0 meets or exceeds v1.0.0 reliability, security, and
 failover SLOs before tagging v2.0.0.

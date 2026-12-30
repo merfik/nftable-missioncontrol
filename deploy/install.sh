@@ -102,7 +102,7 @@ log_info "Installing nftable-missioncontrol (role: $ROLE)"
 # ---------- packages ----------
 log_info "Installing packages..."
 apt-get update
-PKGS=(nftables mariadb-server build-essential cmake pkg-config libmariadb-dev libssl-dev curl openssl)
+PKGS=(nftables mariadb-server build-essential cmake pkg-config libmariadb-dev libssl-dev libnetfilter-queue-dev libmnl-dev curl openssl)
 [[ $WITH_NGINX -eq 1 ]] && PKGS+=(nginx)
 apt-get install -y --no-install-recommends "${PKGS[@]}"
 
@@ -224,7 +224,14 @@ mariadb -u root -e "GRANT SLAVE MONITOR ON *.* TO 'nftmc'@'localhost';" 2>/dev/n
 if [[ $SOURCE_TREE -eq 1 ]]; then
     log_info "Building nftmc-api from source..."
     BUILD_DIR="$PKG_ROOT/build-install"
-    cmake -S "$PKG_ROOT" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
+    CMAKE_ARGS=(-DCMAKE_BUILD_TYPE=Release)
+    if pkg-config --exists libnetfilter_queue libmnl 2>/dev/null; then
+        CMAKE_ARGS+=(-DENABLE_DPI=ON)
+        log_info "DPI/NFQUEUE build dependencies found; enabling full nftmc-dpi"
+    else
+        log_warn "libnetfilter-queue-dev/libmnl-dev missing; nftmc-dpi will be built without NFQUEUE and not installed"
+    fi
+    cmake -S "$PKG_ROOT" -B "$BUILD_DIR" "${CMAKE_ARGS[@]}"
     cmake --build "$BUILD_DIR" -j"$(nproc)"
     BIN="$BUILD_DIR/services/nftmc-api/nftmc-api"
     [[ -x "$BIN" ]] || die "Build did not produce $BIN"
@@ -234,7 +241,6 @@ if [[ $SOURCE_TREE -eq 1 ]]; then
         log_info "Previous binary saved as /opt/nftmc/bin/nftmc-api.bak"
     fi
     install -m 0750 -o nftmc -g nftmc "$BIN" /opt/nftmc/bin/nftmc-api
-    rm -rf "$BUILD_DIR"
 else
     if [[ -x "$PKG_ROOT/bin/nftmc-api" ]]; then
         # Pre-compiled binary tarball: install the shipped binary.
@@ -254,25 +260,40 @@ else
 fi
 
 # ---------- nftmc-dpi daemon (ROADMAP-2.0 Milestone 2) ----------
-# Installed when the build/packages ship the daemon binary (source-tree builds
-# compile it alongside nftmc-api; DPI packages place it in bin/). Skipped
-# silently otherwise — the control plane's DPI feature gate stays closed until
-# a daemon registers, which is the safe default.
+# Installed only when the build/package ships an NFQUEUE-capable daemon
+# (`nftmc-dpi --version` reports "(nfqueue)"). Source-tree builds enable
+# ENABLE_DPI automatically when the dev libraries are available; DPI packages
+# place the full binary in bin/. A userspace-only skeleton is never installed,
+# so the control plane's feature gate stays closed rather than accepting DPI
+# rules that cannot be enforced.
 DPI_BIN=""
-if [[ -n "${BUILD_DIR:-}" && -x "$BUILD_DIR/services/nftmc-dpi/nftmc-dpi" ]]; then
-    DPI_BIN="$BUILD_DIR/services/nftmc-dpi/nftmc-dpi"
-elif [[ -x "$PKG_ROOT/bin/nftmc-dpi" ]]; then
-    DPI_BIN="$PKG_ROOT/bin/nftmc-dpi"
-elif [[ -x /opt/nftmc/bin/nftmc-dpi ]]; then
-    DPI_BIN="/opt/nftmc/bin/nftmc-dpi"
-fi
+DPI_CANDIDATES=()
+[[ -n "${BUILD_DIR:-}" ]] && DPI_CANDIDATES+=("$BUILD_DIR/services/nftmc-dpi/nftmc-dpi")
+DPI_CANDIDATES+=("$PKG_ROOT/bin/nftmc-dpi" "/opt/nftmc/bin/nftmc-dpi")
+for candidate in "${DPI_CANDIDATES[@]}"; do
+    [[ -x "$candidate" ]] || continue
+    DPI_VERSION=$("$candidate" --version 2>/dev/null || true)
+    if [[ "$DPI_VERSION" == *"(nfqueue)"* ]]; then
+        DPI_BIN="$candidate"
+        break
+    fi
+    log_info "Skipping DPI candidate $candidate: lacks NFQUEUE support (${DPI_VERSION:-unknown})"
+done
 if [[ -n "$DPI_BIN" ]]; then
     log_info "Installing nftmc-dpi daemon..."
     id -u nftmc-dpi >/dev/null 2>&1 || \
         useradd -r -s /usr/sbin/nologin -d /opt/nftmc nftmc-dpi
     # Group nftmc: read the API's policy artifact (nftmc:nftmc 0640).
     usermod -aG nftmc nftmc-dpi
-    install -m 0755 -o root -g root "$DPI_BIN" /opt/nftmc/bin/nftmc-dpi
+    if [[ "$DPI_BIN" != "/opt/nftmc/bin/nftmc-dpi" ]]; then
+        if [[ -x /opt/nftmc/bin/nftmc-dpi ]]; then
+            cp -a /opt/nftmc/bin/nftmc-dpi /opt/nftmc/bin/nftmc-dpi.bak
+        fi
+        install -m 0755 -o root -g root "$DPI_BIN" /opt/nftmc/bin/nftmc-dpi
+    else
+        chown root:root /opt/nftmc/bin/nftmc-dpi
+        chmod 0755 /opt/nftmc/bin/nftmc-dpi
+    fi
     install -d -m 0755 -o root -g root /etc/nftmc-dpi
     if [[ ! -f /etc/nftmc-dpi/dpi.conf ]]; then
         install -m 0644 "$SCRIPT_DIR/nftmc-dpi.conf" /etc/nftmc-dpi/dpi.conf
@@ -283,9 +304,14 @@ if [[ -n "$DPI_BIN" ]]; then
     install -m 0644 "$SCRIPT_DIR/nftmc-dpi.service" \
         /etc/systemd/system/nftmc-dpi.service
     systemctl daemon-reload
-    systemctl enable --now nftmc-dpi
+    systemctl enable nftmc-dpi
+    systemctl restart nftmc-dpi
+    sleep 1
+    systemctl is-active --quiet nftmc-dpi || \
+        log_warn "nftmc-dpi failed to start (journalctl -u nftmc-dpi)"
     log_info "nftmc-dpi enabled (control socket /run/nftmc-dpi/control.sock)"
 fi
+[[ -n "${BUILD_DIR:-}" ]] && rm -rf "$BUILD_DIR"
 
 # ---------- configuration ----------
 log_info "Installing configuration..."

@@ -2,17 +2,30 @@
 # SPDX-License-Identifier: MIT
 # Build Debian 13 (trixie) source package (.dsc, .orig.tar.gz, .debian.tar.xz).
 # Usage: ./deploy/make-source-deb.sh [VERSION] [DEB_REV]
+# When VERSION is omitted it is read from CMakeLists.txt.
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
-DEB_REV="${2:-1}"
 PKG_NAME="nftable-missioncontrol"
 PKG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -n "${1:-}" ]]; then
+    VERSION="$1"
+else
+    VERSION=$(sed -n 's/^project(nftable-missioncontrol VERSION \([^ ]*\).*/\1/p' \
+        "$PKG_ROOT/CMakeLists.txt" | head -1)
+fi
+DEB_REV="${2:-1}"
+[[ -n "$VERSION" ]] || { echo "Cannot determine version from CMakeLists.txt" >&2; exit 1; }
+[[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "Invalid version: $VERSION" >&2; exit 1; }
+[[ "$VERSION" != *..* ]] || { echo "Invalid version: $VERSION" >&2; exit 1; }
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
 log() { printf '\033[0;32m[INFO]\033[0m %s\n' "$*"; }
 
+command -v rsync >/dev/null 2>&1 || {
+    echo "rsync not found. Install with: sudo apt-get install -y rsync" >&2
+    exit 1
+}
 command -v dpkg-source >/dev/null 2>&1 || {
     echo "dpkg-source not found. Install with: sudo apt-get install -y dpkg-dev debhelper" >&2
     exit 1
@@ -27,6 +40,11 @@ rsync -a \
     --exclude='dist' \
     --exclude='.git' \
     --exclude='.gitignore' \
+    --exclude='nano.*' \
+    --exclude='*.save' \
+    --exclude='*.swp' \
+    --exclude='*.swo' \
+    --exclude='.DS_Store' \
     --exclude='*.tar.gz' \
     --exclude='*.deb' \
     --exclude='*.dsc' \
@@ -77,22 +95,24 @@ Source: ${PKG_NAME}
 Section: net
 Priority: optional
 Maintainer: Michal Cyganik <mike.cyganik@gmail.com>
-Build-Depends: debhelper-compat (= 13), cmake (>= 3.16), pkg-config, libmariadb-dev, libssl-dev
+Build-Depends: debhelper-compat (= 13), cmake (>= 3.16), pkg-config, libmariadb-dev, libssl-dev, libnetfilter-queue-dev, libmnl-dev
 Standards-Version: 4.7.0
 
 Package: ${PKG_NAME}
 Architecture: any
-Depends: \${shlibs:Depends}, \${misc:Depends}, nftables, mariadb-server, libmariadb3, libssl3t64, openssl, curl, sudo
+Depends: \${shlibs:Depends}, \${misc:Depends}, nftables, mariadb-server, libmariadb3, libssl3t64, libnetfilter-queue1, libmnl0, openssl, curl, sudo
 Recommends: nginx
 Description: Zero-agent nftables and mTLS cluster control panel for Debian 13
- Hardened C17 Unix-socket control panel and multi-node mTLS proxy for nftables.
+ Hardened C17 Unix-socket control panel, multi-node mTLS proxy and
+ nftmc-dpi NFQUEUE inspection daemon for nftables.
 EOF
 
 cat > "$SRC_DIR/debian/changelog" <<EOF
 ${PKG_NAME} (${VERSION}-${DEB_REV}) trixie; urgency=medium
 
-  * Release ${VERSION}: mTLS multi-node cluster proxy, hardened local/remote
-    WebSocket terminal relay, and Prometheus metrics.
+  * Release ${VERSION}: DPI/NFQUEUE inspection daemon, AST v2 split
+    compilation, mTLS multi-node cluster proxy, hardened local/remote
+    WebSocket terminal relay, hash-chained audit and Prometheus metrics.
 
  -- Mike <mike@localhost>  $(date -R)
 EOF
@@ -103,10 +123,11 @@ cat > "$SRC_DIR/debian/rules" <<'EOF'
 	dh $@ --buildsystem=cmake
 
 override_dh_auto_configure:
-	dh_auto_configure -- -DCMAKE_BUILD_TYPE=Release
+	dh_auto_configure -- -DCMAKE_BUILD_TYPE=Release -DENABLE_DPI=ON
 
 override_dh_auto_install:
 	install -D -m 0750 obj-*/services/nftmc-api/nftmc-api debian/nftable-missioncontrol/opt/nftmc/bin/nftmc-api
+	install -D -m 0755 obj-*/services/nftmc-dpi/nftmc-dpi debian/nftable-missioncontrol/opt/nftmc/bin/nftmc-dpi
 	install -D -m 0750 deploy/cluster.sh debian/nftable-missioncontrol/opt/nftmc/bin/cluster.sh
 	install -d debian/nftable-missioncontrol/usr/share/nftmc/deploy
 	install -d debian/nftable-missioncontrol/usr/share/nftmc/web
@@ -120,13 +141,19 @@ cat > "$SRC_DIR/debian/postinst" <<'EOF'
 set -euo pipefail
 if [ "$1" = "configure" ]; then
     id -u nftmc >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -d /opt/nftmc nftmc
+    id -u nftmc-dpi >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -d /opt/nftmc nftmc-dpi
     usermod -aG www-data nftmc
+    usermod -aG nftmc nftmc-dpi
     install -d -m 0750 -o nftmc -g nftmc /opt/nftmc/bin /var/lib/nftmc
     install -d -m 0750 -o nftmc -g adm   /var/log/nftmc
     install -d -m 0750 -o root  -g root  /etc/nftmc
     install -d -m 0700 -o nftmc -g nftmc /etc/nftmc/cluster
-    chown -R nftmc:nftmc /opt/nftmc/bin
+    chown nftmc:nftmc /opt/nftmc/bin/nftmc-api /opt/nftmc/bin/cluster.sh
     chmod 0750 /opt/nftmc/bin/nftmc-api /opt/nftmc/bin/cluster.sh
+    if [ -f /opt/nftmc/bin/nftmc-dpi ]; then
+        chown root:root /opt/nftmc/bin/nftmc-dpi
+        chmod 0755 /opt/nftmc/bin/nftmc-dpi
+    fi
 fi
 EOF
 chmod 0755 "$SRC_DIR/debian/postinst"
@@ -142,7 +169,9 @@ cp -f \
     "$STAGE/${PKG_NAME}_${VERSION}-${DEB_REV}.debian.tar.xz" \
     "$PKG_ROOT/dist/"
 
-(cd "$PKG_ROOT/dist" && sha256sum ./* > SHA256SUMS)
+(
+    cd "$PKG_ROOT/dist"
+    sha256sum ./*"${VERSION}"* > SHA256SUMS
+)
 log "Source package artifacts written to $PKG_ROOT/dist:"
 ls -lh "$PKG_ROOT/dist/${PKG_NAME}_${VERSION}"*
-

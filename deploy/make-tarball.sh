@@ -3,14 +3,22 @@
 # nftable-missioncontrol tarball builder
 # Usage: ./make-tarball.sh [VERSION]
 # Creates dist/nftable-missioncontrol-<VERSION>.tar.gz
+# When VERSION is omitted it is read from CMakeLists.txt.
 
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
+PKG_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ -n "${1:-}" ]]; then
+    VERSION="$1"
+else
+    VERSION=$(sed -n 's/^project(nftable-missioncontrol VERSION \([^ ]*\).*/\1/p' \
+        "$PKG_ROOT/CMakeLists.txt" | head -1)
+fi
+[[ -n "$VERSION" ]] || { echo "Cannot determine version from CMakeLists.txt" >&2; exit 1; }
 # VERSION lands in staging/dist paths: reject traversal and shell metachars.
 [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "Invalid version: $VERSION" >&2; exit 1; }
 [[ "$VERSION" != *..* ]] || { echo "Invalid version: $VERSION" >&2; exit 1; }
-PKG_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+command -v rsync >/dev/null 2>&1 || { echo "ERROR: rsync is required" >&2; exit 1; }
 STAGE="$(mktemp -d)"
 NAME="nftable-missioncontrol-$VERSION"
 
@@ -26,13 +34,23 @@ log_info "Building tarball: $NAME"
 
 mkdir -p "$STAGE/$NAME"
 
-# Copy source files
+# Copy source files (never include build output, release artifacts or
+# editor/session scratch files such as nano.*.save).
 rsync -a \
     --exclude='build*' \
     --exclude='*.tar.gz' \
+    --exclude='*.deb' \
+    --exclude='*.dsc' \
+    --exclude='*.changes' \
+    --exclude='*.buildinfo' \
     --exclude='dist' \
     --exclude='.git' \
     --exclude='.gitignore' \
+    --exclude='nano.*' \
+    --exclude='*.save' \
+    --exclude='*.swp' \
+    --exclude='*.swo' \
+    --exclude='.DS_Store' \
     --exclude='deploy/make-deb.sh' \
     --exclude='deploy/make-source-deb.sh' \
     --exclude='deploy/provision-dev-vms.sh' \

@@ -1,8 +1,8 @@
 # nftmc-dpi — inspection daemon
 
 `nftmc-dpi` is the standalone C17 daemon that executes nftmc's DPI steering
-rules (ROADMAP-2.0 Milestone 2, v1.2.0). It runs **co-located with
-`nftmc-api` on enforcement points** — the first ones are the `fw-a`/`fw-b`
+rules (ROADMAP-2.0 Milestone 2, shipped in the v2.0 release line). It runs
+**co-located with `nftmc-api` on enforcement points** — the first ones are the `fw-a`/`fw-b`
 gateway VMs — and receives its inspection policy from the control plane over a
 local control socket. There is no agent on managed nodes and no inbound
 connection to the control plane: everything is local and pull-free.
@@ -84,17 +84,27 @@ nftmc-api (apply)                        nftmc-dpi
 
 ## Deployment
 
-`deploy/install.sh` installs the daemon whenever the build ships it
-(source-tree builds compile it alongside `nftmc-api`; DPI packages place it in
-`bin/`): dedicated `nftmc-dpi` system user (member of `nftmc`), the hardened
-`nftmc-dpi.service` unit (AmbientCapabilities `CAP_NET_ADMIN CAP_NET_RAW`,
-`ProtectSystem=strict`, `PrivateTmp`, `NoNewPrivileges`), `/etc/nftmc-dpi/
-dpi.conf` and the `/var/lib/nftmc/dpi` artifact directory.
+Release `.deb` packages and the prebuilt binary tarball ship the NFQUEUE-enabled
+`nftmc-dpi` alongside `nftmc-api`; source-tree builds enable `-DENABLE_DPI=ON`
+automatically when `libnetfilter-queue-dev` and `libmnl-dev` are available.
+`deploy/install.sh` installs the daemon only when the binary reports NFQUEUE
+support (`nftmc-dpi --version` → `nftmc-dpi 2.0.1 (nfqueue)`): dedicated
+`nftmc-dpi` system user (member of `nftmc`), the hardened `nftmc-dpi.service`
+unit (AmbientCapabilities `CAP_NET_ADMIN CAP_NET_RAW`, `ProtectSystem=strict`,
+`PrivateTmp`, `NoNewPrivileges`), `/etc/nftmc-dpi/dpi.conf` and the
+`/var/lib/nftmc/dpi` artifact directory. A userspace-only build reports
+`(userspace-only)` and is never installed.
 
-Until a daemon registers, the control plane's DPI feature gate refuses live
-applies of rules carrying DPI statements (`409 dpi_daemon_required`) —
-dry-runs keep rendering — so v1.1/v1.2 control planes can never black-hole
-traffic with steering rules nothing can execute.
+Until a daemon with a current protocol version registers, the control plane's
+DPI feature gate refuses live applies of rules carrying DPI statements
+(`409 dpi_daemon_required`) — dry-runs keep rendering — so no apply can
+black-hole traffic with steering rules nothing can execute. Check the CLI
+without starting a daemon or touching an existing control socket:
+
+```bash
+/opt/nftmc/bin/nftmc-dpi --version
+/opt/nftmc/bin/nftmc-dpi --help
+```
 
 ## Configuration (`/etc/nftmc-dpi/dpi.conf`)
 
@@ -111,10 +121,13 @@ traffic with steering rules nothing can execute.
 
 ## Build
 
-The daemon skeleton (control socket, policy store, watchdog) and the
-dissectors/verdict matcher have no external dependencies and build by
-default. The NFQUEUE worker joins behind the `-DENABLE_DPI=ON` library
-detection (libnetfilter-queue); minimal builds keep working without it.
+The control socket, policy store, watchdog, dissectors and verdict matcher
+have no external dependencies and build by default. The NFQUEUE worker joins
+behind `-DENABLE_DPI=ON` (requires `libnetfilter-queue-dev` and `libmnl-dev`);
+minimal builds keep working without it but are for development/testing only
+and are never installed by `deploy/install.sh`. Release packaging
+(`deploy/make-deb.sh`, `deploy/make-source-deb.sh`) always builds with
+`-DENABLE_DPI=ON`.
 
 ## API side (bridge)
 
@@ -150,12 +163,13 @@ failed push with a non-empty policy surfaces as `dpi_push_warning`.
 
 ## Status
 
-Milestone 2: control protocol, policy store (schema + checksum validated
-atomic swaps), heartbeat, quarantine event channel, self-watchdog, service
-integration, dissectors (TLS ClientHello + JA4, HTTP/1.1, DNS), the verdict
-matcher, the NFQUEUE worker (`ENABLE_DPI` builds) and the API-side bridge
-(session, heartbeats, quarantine insertion, policy push). Unit suites:
-`dpi_daemon`, `dpi_dissect`, `dpi_verdict`, `dpi_bridge`. End-to-end kernel
-enforcement (queued traffic, fail-open stop-and-hang, quarantine loop on the
-gateway VMs) and the recorded throughput target land with the Milestone 2
-lab step.
+Shipped in v2.0.1: control protocol, policy store (schema + checksum validated
+atomic swaps), heartbeat, quarantine event channel, internal + systemd
+watchdog, service integration, dissectors (TLS ClientHello + SNI/ALPN/JA4,
+HTTP/1.1, DNS), the verdict matcher, the NFQUEUE worker and the API-side
+bridge (session, heartbeats, quarantine insertion, kernel nft set push,
+policy push). Unit suites: `dpi_daemon`, `dpi_dissect`, `dpi_verdict`,
+`dpi_bridge`, plus CLI checks (`dpi_cli_version`, `dpi_cli_help`). The
+Milestone 2 lab gate — live queued traffic, fail-open stop/hang, quarantine
+loop on `fw-a`/`fw-b` — is recorded in
+[M2-LAB-REPORT.md](M2-LAB-REPORT.md).
