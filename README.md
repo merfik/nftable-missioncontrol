@@ -12,6 +12,8 @@
 
 ---
 
+![nftable-missioncontrol social preview](https://raw.githubusercontent.com/merfik/nftable-missioncontrol/main/docs/images/nftmc-social-preview.jpeg)
+
 ## Screenshots from the running panel
 
 Captured from a live lab panel managed by [dc3lab-mc](https://github.com/merfik/dc3lab-mc); all screenshots are project-authored from the running UI.
@@ -46,14 +48,6 @@ tar -xzf nftable-missioncontrol-2.0.1-linux-amd64.tar.gz
 cd nftable-missioncontrol-2.0.1-linux-amd64
 ADMIN_PASSWORD='...' sudo -E ./deploy/install.sh --role main --yes
 ```
-
----
-
-## Social preview
-
-![nftable-missioncontrol social preview](https://raw.githubusercontent.com/merfik/nftable-missioncontrol/main/docs/images/nftmc-social-preview.jpeg)
-
-Share card for announcements (1280×640). Source: [launch/make-social-preview.py](/opt/nft/launch/make-social-preview.py).
 
 ---
 
