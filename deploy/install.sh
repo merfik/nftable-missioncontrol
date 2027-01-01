@@ -196,6 +196,11 @@ MIGRATIONS=(
     migrate_v16_dpi_system_sets.sql
     migrate_v17_dpi_flow_verdicts.sql
     migrate_v18_dpi_app_profiles.sql
+    migrate_v19_dpi_ca.sql
+    migrate_v20_dpi_profiles.sql
+    migrate_v21_dpi_signatures.sql
+    migrate_v22_dpi_events.sql
+    migrate_v23_firewall_baseline_v3.sql
 )
 for migration in "${MIGRATIONS[@]}"; do
     APPLIED=$(mariadb -u root nftmc -N -B -e \

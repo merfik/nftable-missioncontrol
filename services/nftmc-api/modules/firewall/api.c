@@ -1182,6 +1182,380 @@ static int handle_dpi_app_profiles_delete(http_request_t *req, http_response_t *
     return http_response_empty(res, 204);
 }
 
+/* ---------- DPI CA endpoints (M4) ---------- */
+
+static int handle_dpi_ca_list(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT id,name,subject,issuer,not_before,not_after,serial_number,"
+        "fingerprint_sha256,is_active,created_at FROM dpi_ca WHERE tenant_id=? "
+        "ORDER BY name");
+    json_value_t *result = NULL;
+    int rc = stmt ? db_stmt_query(stmt, &result, 1, &tid) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0) { json_free(result); return http_response_text(res, 500, "DB query failed"); }
+    if (nftmc_list_result_apply(result, &opts) != 0) {
+        json_free(result);
+        return http_response_text(res, 500, "Pagination failed");
+    }
+    return http_response_json(res, 200, result);
+}
+
+static int handle_dpi_ca_create(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    if (!req->json) return http_response_text(res, 400, "Invalid JSON");
+    const char *name = json_get_string(req->json, "name", NULL);
+    if (!name || !*name) return http_response_text(res, 400, "Missing name");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "INSERT INTO dpi_ca (tenant_id,name,subject,issuer,not_before,not_after,"
+        "serial_number,fingerprint_sha256,pem_certificate,pem_private_key)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?)");
+    if (!stmt) { db_pool_release(pool, conn); return http_response_text(res, 500, "DB prepare failed"); }
+    const char *subject = json_get_string(req->json, "subject", "");
+    const char *issuer = json_get_string(req->json, "issuer", "");
+    const char *serial = json_get_string(req->json, "serial_number", "");
+    const char *fingerprint = json_get_string(req->json, "fingerprint_sha256", "");
+    const char *pem_cert = json_get_string(req->json, "pem_certificate", "");
+    const char *pem_key = json_get_string(req->json, "pem_private_key", NULL);
+    int rc = db_stmt_exec(stmt, 1, &tid, 2, name, 2, subject, 2, issuer,
+        2, "", 2, "", 2, serial, 2, fingerprint, 2, pem_cert, 2, pem_key);
+    long long id = rc == 0 ? (long long)mysql_stmt_insert_id(stmt) : -1;
+    db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0) return http_response_text(res, 409, "DB error");
+    json_value_t *obj = json_object();
+    json_object_set(obj, "id", json_number((double)id));
+    return http_response_json(res, 201, obj);
+}
+
+static int handle_dpi_ca_get(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    int id;
+    if (parse_id(req->route_params[0], &id) != 0) return http_response_text(res, 400, "Invalid ID");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT id,name,subject,issuer,not_before,not_after,serial_number,"
+        "fingerprint_sha256,pem_certificate,is_active,created_at,updated_at "
+        "FROM dpi_ca WHERE id=? AND tenant_id=?");
+    json_value_t *result = NULL;
+    int rc = stmt ? db_stmt_query_single(stmt, &result, 1, &id, 1, &tid) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0 || !result) { json_free(result); return http_response_text(res, 500, "DB query failed"); }
+    if (result->type == JSON_NULL) { json_free(result); return http_response_text(res, 404, "Not found"); }
+    return http_response_json(res, 200, result);
+}
+
+static int handle_dpi_ca_update(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    int id;
+    if (parse_id(req->route_params[0], &id) != 0) return http_response_text(res, 400, "Invalid ID");
+    if (!req->json) return http_response_text(res, 400, "Invalid JSON");
+    const char *name = json_get_string(req->json, "name", NULL);
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "UPDATE dpi_ca SET name=?, is_active=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=?");
+    if (!stmt) { db_pool_release(pool, conn); return http_response_text(res, 500, "DB prepare failed"); }
+    int rc = db_stmt_exec(stmt, 1, &tid, 2, name ? name : "", 1, &id, 1, &tid);
+    db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0) return http_response_text(res, 404, "Not found or DB error");
+    return http_response_empty(res, 204);
+}
+
+static int handle_dpi_ca_delete(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    int id;
+    if (parse_id(req->route_params[0], &id) != 0) return http_response_text(res, 400, "Invalid ID");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "DELETE FROM dpi_ca WHERE id=? AND tenant_id=?");
+    if (stmt) { db_stmt_exec(stmt, 1, &id, 1, &tid); db_stmt_close(stmt); }
+    db_pool_release(pool, conn);
+    return http_response_empty(res, 204);
+}
+
+/* ---------- DPI profile endpoints (M4) ---------- */
+
+static int handle_dpi_profiles_list(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT id,name,app_proto,action,created_at,updated_at FROM dpi_app_profiles "
+        "WHERE tenant_id=? ORDER BY app_proto");
+    json_value_t *result = NULL;
+    int rc = stmt ? db_stmt_query(stmt, &result, 1, &tid) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0) { json_free(result); return http_response_text(res, 500, "DB query failed"); }
+    if (nftmc_list_result_apply(result, &opts) != 0) {
+        json_free(result);
+        return http_response_text(res, 500, "Pagination failed");
+    }
+    return http_response_json(res, 200, result);
+}
+
+static int handle_dpi_profiles_create(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    if (!req->json) return http_response_text(res, 400, "Invalid JSON");
+    const char *name = json_get_string(req->json, "name", NULL);
+    const char *app_proto = json_get_string(req->json, "app_proto", NULL);
+    const char *action = json_get_string(req->json, "action", "allow");
+    if (!name || !*name) return http_response_text(res, 400, "Missing name");
+    if (!app_proto || !*app_proto) return http_response_text(res, 400, "Missing app_proto");
+    if (!nft_name_is_valid(app_proto))
+        return http_response_text(res, 400, "Invalid app_proto (use A-Za-z0-9_.-, max 63)");
+    const char *actions[] = {"allow","drop","reject",NULL};
+    int ok = 0;
+    for (int i = 0; actions[i]; i++) {
+        if (strcmp(action, actions[i]) == 0) { ok = 1; break; }
+    }
+    if (!ok) return http_response_text(res, 400, "Invalid action (use allow|drop|reject)");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "INSERT INTO dpi_app_profiles (tenant_id,name,app_proto,action) VALUES (?,?,?,?)");
+    if (!stmt) { db_pool_release(pool, conn); return http_response_text(res, 500, "DB prepare failed"); }
+    int rc = db_stmt_exec(stmt, 1, &tid, 2, name, 2, app_proto, 2, action);
+    long long id = rc == 0 ? (long long)mysql_stmt_insert_id(stmt) : -1;
+    db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0) return http_response_text(res, 409, "Profile already exists or DB error");
+    json_value_t *obj = json_object();
+    json_object_set(obj, "id", json_number((double)id));
+    return http_response_json(res, 201, obj);
+}
+
+static int handle_dpi_profiles_get(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    int id;
+    if (parse_id(req->route_params[0], &id) != 0) return http_response_text(res, 400, "Invalid ID");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT id,name,app_proto,action,created_at,updated_at FROM dpi_app_profiles "
+        "WHERE id=? AND tenant_id=?");
+    json_value_t *result = NULL;
+    int rc = stmt ? db_stmt_query_single(stmt, &result, 1, &id, 1, &tid) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0 || !result) { json_free(result); return http_response_text(res, 500, "DB query failed"); }
+    if (result->type == JSON_NULL) { json_free(result); return http_response_text(res, 404, "Not found"); }
+    return http_response_json(res, 200, result);
+}
+
+static int handle_dpi_profiles_update(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    int id;
+    if (parse_id(req->route_params[0], &id) != 0) return http_response_text(res, 400, "Invalid ID");
+    if (!req->json) return http_response_text(res, 400, "Invalid JSON");
+    const char *action = json_get_string(req->json, "action", NULL);
+    if (!action) return http_response_text(res, 400, "Missing action");
+    const char *actions[] = {"allow","drop","reject",NULL};
+    int ok = 0;
+    for (int i = 0; actions[i]; i++) {
+        if (strcmp(action, actions[i]) == 0) { ok = 1; break; }
+    }
+    if (!ok) return http_response_text(res, 400, "Invalid action (use allow|drop|reject)");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "UPDATE dpi_app_profiles SET action=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=?");
+    if (!stmt) { db_pool_release(pool, conn); return http_response_text(res, 500, "DB prepare failed"); }
+    int rc = db_stmt_exec(stmt, 1, action, 1, &id, 1, &tid);
+    db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0) return http_response_text(res, 404, "Not found or DB error");
+    return http_response_empty(res, 204);
+}
+
+static int handle_dpi_profiles_delete(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    int id;
+    if (parse_id(req->route_params[0], &id) != 0) return http_response_text(res, 400, "Invalid ID");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "DELETE FROM dpi_app_profiles WHERE id=? AND tenant_id=?");
+    if (stmt) { db_stmt_exec(stmt, 1, &id, 1, &tid); db_stmt_close(stmt); }
+    db_pool_release(pool, conn);
+    return http_response_empty(res, 204);
+}
+
+/* ---------- DPI signature endpoints (M4) ---------- */
+
+static int handle_dpi_signatures_list(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT id,name,app_proto,action,signature_type,severity,created_at,updated_at "
+        "FROM dpi_signatures WHERE tenant_id=? ORDER BY name");
+    json_value_t *result = NULL;
+    int rc = stmt ? db_stmt_query(stmt, &result, 1, &tid) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0) { json_free(result); return http_response_text(res, 500, "DB query failed"); }
+    if (nftmc_list_result_apply(result, &opts) != 0) {
+        json_free(result);
+        return http_response_text(res, 500, "Pagination failed");
+    }
+    return http_response_json(res, 200, result);
+}
+
+static int handle_dpi_signatures_create(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    if (!req->json) return http_response_text(res, 400, "Invalid JSON");
+    const char *name = json_get_string(req->json, "name", NULL);
+    const char *sig_type = json_get_string(req->json, "signature_type", NULL);
+    const char *sig_value = json_get_string(req->json, "signature_value", NULL);
+    const char *severity = json_get_string(req->json, "severity", "medium");
+    if (!name || !*name) return http_response_text(res, 400, "Missing name");
+    if (!sig_type || !*sig_type) return http_response_text(res, 400, "Missing signature_type");
+    if (!sig_value || !*sig_value) return http_response_text(res, 400, "Missing signature_value");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "INSERT INTO dpi_signatures (tenant_id,name,signature_type,signature_value,severity) "
+        "VALUES (?,?,?,?,?)");
+    if (!stmt) { db_pool_release(pool, conn); return http_response_text(res, 500, "DB prepare failed"); }
+    int rc = db_stmt_exec(stmt, 1, &tid, 2, name, 2, sig_type, 2, sig_value, 2, severity);
+    long long id = rc == 0 ? (long long)mysql_stmt_insert_id(stmt) : -1;
+    db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0) return http_response_text(res, 409, "Signature already exists or DB error");
+    json_value_t *obj = json_object();
+    json_object_set(obj, "id", json_number((double)id));
+    return http_response_json(res, 201, obj);
+}
+
+static int handle_dpi_signatures_get(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    int id;
+    if (parse_id(req->route_params[0], &id) != 0) return http_response_text(res, 400, "Invalid ID");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT id,name,signature_type,signature_value,severity,created_at,updated_at "
+        "FROM dpi_signatures WHERE id=? AND tenant_id=?");
+    json_value_t *result = NULL;
+    int rc = stmt ? db_stmt_query_single(stmt, &result, 1, &id, 1, &tid) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0 || !result) { json_free(result); return http_response_text(res, 500, "DB query failed"); }
+    if (result->type == JSON_NULL) { json_free(result); return http_response_text(res, 404, "Not found"); }
+    return http_response_json(res, 200, result);
+}
+
+static int handle_dpi_signatures_delete(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    int id;
+    if (parse_id(req->route_params[0], &id) != 0) return http_response_text(res, 400, "Invalid ID");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "DELETE FROM dpi_signatures WHERE id=? AND tenant_id=?");
+    if (stmt) { db_stmt_exec(stmt, 1, &id, 1, &tid); db_stmt_close(stmt); }
+    db_pool_release(pool, conn);
+    return http_response_empty(res, 204);
+}
+
+/* ---------- DPI events endpoints (M4) ---------- */
+
+static int handle_dpi_events_list(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    nftmc_list_opts_t opts;
+    if (nftmc_list_opts_parse(req->query, &opts) != 0)
+        return http_response_text(res, 400, "Invalid pagination options");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT id,app_proto,src_ip,dst_ip,src_port,dst_port,ip_proto,action,"
+        "event_type,created_at FROM dpi_events WHERE tenant_id=? ORDER BY created_at DESC");
+    json_value_t *result = NULL;
+    int rc = stmt ? db_stmt_query(stmt, &result, 1, &tid) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0) { json_free(result); return http_response_text(res, 500, "DB query failed"); }
+    if (nftmc_list_result_apply(result, &opts) != 0) {
+        json_free(result);
+        return http_response_text(res, 500, "Pagination failed");
+    }
+    return http_response_json(res, 200, result);
+}
+
+static int handle_dpi_events_get(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    int id;
+    if (parse_id(req->route_params[0], &id) != 0) return http_response_text(res, 400, "Invalid ID");
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT id,app_proto,src_ip,dst_ip,src_port,dst_port,ip_proto,action,"
+        "event_type,created_at FROM dpi_events WHERE id=? AND tenant_id=?");
+    json_value_t *result = NULL;
+    int rc = stmt ? db_stmt_query_single(stmt, &result, 1, &id, 1, &tid) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0 || !result) { json_free(result); return http_response_text(res, 500, "DB query failed"); }
+    if (result->type == JSON_NULL) { json_free(result); return http_response_text(res, 404, "Not found"); }
+    return http_response_json(res, 200, result);
+}
+
+/* ---------- DPI status endpoint (M4) ---------- */
+
+static int handle_dpi_status(http_request_t *req, http_response_t *res, void *ud) {
+    db_pool_t *pool = ud;
+    int tid = get_tenant_id(req);
+    MYSQL *conn = db_pool_acquire(pool);
+    if (!conn) return http_response_text(res, 500, "DB unavailable");
+    MYSQL_STMT *stmt = db_prepare(conn,
+        "SELECT COUNT(*) FROM dpi_app_profiles WHERE tenant_id=? AND enabled=1");
+    json_value_t *result = NULL;
+    int rc = stmt ? db_stmt_query_single(stmt, &result, 1, &tid) : -1;
+    if (stmt) db_stmt_close(stmt);
+    db_pool_release(pool, conn);
+    if (rc != 0 || !result) { json_free(result); return http_response_text(res, 500, "DB query failed"); }
+    json_value_t *obj = json_object();
+    json_object_set(obj, "active_profiles", json_number(json_get_number(result, "COUNT(*)", 0)));
+    json_free(result);
+    return http_response_json(res, 200, obj);
+}
+
 /* ---------- module contract ---------- */
 
 int firewall_register_routes(http_server_t *srv, db_pool_t *pool) {
@@ -1208,6 +1582,12 @@ int firewall_register_routes(http_server_t *srv, db_pool_t *pool) {
     http_server_add_route(srv, "POST", "/api/v1/firewall/backup", handle_backup, pool);
     http_server_add_route(srv, "POST", "/api/v1/firewall/restore", handle_restore, pool);
 
+    http_server_add_route(srv, "GET", "/api/v1/dpi/app-profiles", handle_dpi_app_profiles_list, pool);
+    http_server_add_route(srv, "POST", "/api/v1/dpi/app-profiles", handle_dpi_app_profiles_create, pool);
+    http_server_add_route(srv, "GET", "/api/v1/dpi/app-profiles/{id}", handle_dpi_app_profiles_get, pool);
+    http_server_add_route(srv, "PUT", "/api/v1/dpi/app-profiles/{id}", handle_dpi_app_profiles_update, pool);
+    http_server_add_route(srv, "DELETE", "/api/v1/dpi/app-profiles/{id}", handle_dpi_app_profiles_delete, pool);
+
     /* DPI application detection and app-profile policy (Milestone 3). */
     http_server_add_route(srv, "GET", "/api/v1/dpi/apps", handle_dpi_apps_list, pool);
     http_server_add_route(srv, "GET", "/api/v1/dpi/apps/{id}/flows", handle_dpi_app_flows, pool);
@@ -1216,6 +1596,33 @@ int firewall_register_routes(http_server_t *srv, db_pool_t *pool) {
     http_server_add_route(srv, "GET", "/api/v1/dpi/app-profiles/{id}", handle_dpi_app_profiles_get, pool);
     http_server_add_route(srv, "PUT", "/api/v1/dpi/app-profiles/{id}", handle_dpi_app_profiles_update, pool);
     http_server_add_route(srv, "DELETE", "/api/v1/dpi/app-profiles/{id}", handle_dpi_app_profiles_delete, pool);
+
+    /* DPI profile endpoints (M4). */
+    http_server_add_route(srv, "GET", "/api/v1/dpi/profiles", handle_dpi_profiles_list, pool);
+    http_server_add_route(srv, "POST", "/api/v1/dpi/profiles", handle_dpi_profiles_create, pool);
+    http_server_add_route(srv, "GET", "/api/v1/dpi/profiles/{id}", handle_dpi_profiles_get, pool);
+    http_server_add_route(srv, "PUT", "/api/v1/dpi/profiles/{id}", handle_dpi_profiles_update, pool);
+    http_server_add_route(srv, "DELETE", "/api/v1/dpi/profiles/{id}", handle_dpi_profiles_delete, pool);
+
+    /* DPI CA endpoints (M4). */
+    http_server_add_route(srv, "GET", "/api/v1/dpi/ca", handle_dpi_ca_list, pool);
+    http_server_add_route(srv, "POST", "/api/v1/dpi/ca", handle_dpi_ca_create, pool);
+    http_server_add_route(srv, "GET", "/api/v1/dpi/ca/{id}", handle_dpi_ca_get, pool);
+    http_server_add_route(srv, "PUT", "/api/v1/dpi/ca/{id}", handle_dpi_ca_update, pool);
+    http_server_add_route(srv, "DELETE", "/api/v1/dpi/ca/{id}", handle_dpi_ca_delete, pool);
+
+    /* DPI signature endpoints (M4). */
+    http_server_add_route(srv, "GET", "/api/v1/dpi/signatures", handle_dpi_signatures_list, pool);
+    http_server_add_route(srv, "POST", "/api/v1/dpi/signatures", handle_dpi_signatures_create, pool);
+    http_server_add_route(srv, "GET", "/api/v1/dpi/signatures/{id}", handle_dpi_signatures_get, pool);
+    http_server_add_route(srv, "DELETE", "/api/v1/dpi/signatures/{id}", handle_dpi_signatures_delete, pool);
+
+    /* DPI events endpoint (M4). */
+    http_server_add_route(srv, "GET", "/api/v1/dpi/events", handle_dpi_events_list, pool);
+    http_server_add_route(srv, "GET", "/api/v1/dpi/events/{id}", handle_dpi_events_get, pool);
+
+    /* DPI status endpoint (M4). */
+    http_server_add_route(srv, "GET", "/api/v1/dpi/status", handle_dpi_status, pool);
 
     firewall_register_set_routes(srv, pool);
     firewall_register_transfer_routes(srv, pool);
