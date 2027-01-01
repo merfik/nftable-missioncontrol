@@ -212,7 +212,14 @@ export const api = {
       update: (id, data) => api.put(`/dpi/app-profiles/${id}`, data),
       delete: (id) => api.delete(`/dpi/app-profiles/${id}`),
     },
+    // Proxy DPI operations to managed nodes over mTLS channel (M4b).
+    proxy: {
+      servers: () => api.get('/cluster/servers'),
+      dpi: (serverId, path) => api.get(`/cluster/servers/${encodeURIComponent(serverId)}/proxy/dpi/${encodeURIComponent(path)}`),
+    },
   },
+
+  // DPI application detection & app-profile policy (M3).
 
   cluster: {
     list: () => api.get('/cluster/servers'),
