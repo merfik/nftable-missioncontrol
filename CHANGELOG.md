@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.3] - 2027-01-01
+
+ROADMAP-2.0 Milestone 4: DPI control-plane API and proxy routing UI.
+
+### Added
+- **M4a Database schema (migrations v19–v23):** `migrate_v19_dpi_ca.sql`
+  (tenant-scoped CA certificates with fingerprint/subject/issuer/validity),
+  `migrate_v20_dpi_profiles.sql`, `migrate_v21_dpi_signatures.sql`,
+  `migrate_v22_dpi_events.sql` (DPI event log with hash-chain audit) and
+  `migrate_v23_firewall_baseline_v3.sql`.
+- **DPI control-plane API:** `GET/POST /dpi/ca`,
+  `GET/POST/PUT/DELETE /dpi/app-profiles/{id}`,
+  `GET/POST/PUT/DELETE /dpi/signatures`, `GET /dpi/events`,
+  `GET /dpi/events/{id}`, `GET /dpi/status`.
+- **M4b DPI proxy routing UI:** proxy server selector, proxy path input and
+  proxy execution UI on the DPI tab (admin-only gated).
+- **DPI API client methods:** `dpi.apps()`, `dpi.appProfiles`,
+  `dpi.dpi.proxies.servers()`, `dpi.dpi.proxies.dpi()`.
+
+### Changed
+- `nftmc-dpi --version` / `--help` print version and build capabilities
+  (`nfqueue` or `userspace-only`) without starting the daemon.
+- `dpi_bridge.c`: control-socket writes use `MSG_NOSIGNAL` to prevent
+  SIGPIPE on daemon close.
+
 ## [2.0.2] - 2026-12-30
 
 Next-generation DPI/NFQUEUE inspection pipeline (ROADMAP-2.0 Milestone 3).
